@@ -5,7 +5,7 @@ use castoff_core::format::{format_bytes, format_date, format_duration, format_sp
 use castoff_core::{Drive, Episode};
 use rune::tok::{Family, TextStyle};
 use rune::{
-    Color, Cursor, Cx, El, LoopSpec, ScrollSpec, Spring, Transition, Tx, col, el, icon, row, text,
+    Color, Cursor, Cx, El, IntoTextStr, LoopSpec, ScrollSpec, Spring, Transition, Tx, col, el, icon, row, text,
 };
 
 use rune_kit::{ScrollBar, ScrollBarStyle};
@@ -24,7 +24,7 @@ const fn ts(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size, weight)
 }
 
-fn label(s: impl Into<String>, style: TextStyle, color: Color) -> El {
+fn label(s: impl IntoTextStr, style: TextStyle, color: Color) -> El {
     text(s).font(style).color(color)
 }
 
@@ -75,7 +75,7 @@ fn keycap(c: &Colors, key_id: String, part: &'static str) -> El {
         .cursor(Cursor::Pointer)
         .role("button")
         .label(part)
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| act(s, &name, ctrl, tx))
+        .on_press(move |s: &mut State, tx: &mut Tx| act(s, &name, ctrl, tx))
         .child(label(part, mono(11.5, 600.0), c.footer_key).group_color(c.list_focused))
 }
 
@@ -95,7 +95,7 @@ fn hint_el(c: &Colors, scope: &str, h: Hint) -> El {
         .child(label(h.label, ts(12.0, 450.0), c.footer_text).group_color(c.list_focused));
     if parts.len() == 1 && !h.key.is_empty() {
         let (name, ctrl) = hint_action(h.key);
-        r = r.cursor(Cursor::Pointer).on_press_tx(move |s: &mut State, tx: &mut Tx| act(s, &name, ctrl, tx));
+        r = r.cursor(Cursor::Pointer).on_press(move |s: &mut State, tx: &mut Tx| act(s, &name, ctrl, tx));
     }
     r
 }
@@ -172,7 +172,7 @@ fn header(s: &State, c: &Colors, size: (f32, f32), inset: f32) -> El {
     if s.debug_enabled {
         left = left
             .cursor(Cursor::Pointer)
-            .on_press_tx(|s: &mut State, tx: &mut Tx| act(s, "f1", false, tx))
+            .on_press(|s: &mut State, tx: &mut Tx| act(s, "f1", false, tx))
             .child(label("DEBUG MODE", ts(11.0, 700.0).tracking(0.6), c.status_debug))
             .child(
                 label(
@@ -221,7 +221,7 @@ fn header(s: &State, c: &Colors, size: (f32, f32), inset: f32) -> El {
         .role("button")
         .label("Choose drive")
         .no_window_drag()
-        .on_press_tx(|s: &mut State, tx: &mut Tx| act(s, "f", false, tx))
+        .on_press(|s: &mut State, tx: &mut Tx| act(s, "f", false, tx))
         .child(icon(&icons::DRIVE, 15.0).color(c.status_drive))
         .child(label(drive_text, ts(12.5, 550.0), c.status_drive).truncate());
     // No `min_w(0)`: the chip keeps its width in a narrow window and the title moves left of
@@ -616,7 +616,7 @@ fn selector(c: &Colors, key: &str, items: Vec<Item>, current: usize, max_h: f32,
             .cursor(Cursor::Pointer)
             .role("option")
             .checked(on)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| click_selector(s, i, tx))
+            .on_press(move |s: &mut State, tx: &mut Tx| click_selector(s, i, tx))
             .child(
                 el().key("marker")
                     .w(if on { 4.0 } else { 2.0 })
@@ -875,7 +875,7 @@ fn confirm(s: &State, c: &Colors) -> El {
             .cursor(Cursor::Pointer)
             .role("button")
             .label(text_)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| act(s, act_key, false, tx))
+            .on_press(move |s: &mut State, tx: &mut Tx| act(s, act_key, false, tx))
             .child(label(text_, ts(13.0, 650.0), ink))
             .child(label(caps, mono(11.0, 600.0), ink.alpha(0.7)))
     };
