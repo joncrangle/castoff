@@ -45,13 +45,25 @@ pub struct DebugMessage {
 #[derive(Debug)]
 pub enum Msg {
     Settings(Settings),
-    MacLoaded { generation: u64, result: Result<Vec<Episode>, String> },
-    DrivesScanned { reason: ScanReason, result: Result<Vec<Drive>, String> },
-    DriveLoaded { drive_id: String, result: Result<Vec<Episode>, String> },
+    MacLoaded {
+        generation: u64,
+        result: Result<Vec<Episode>, String>,
+    },
+    DrivesScanned {
+        reason: ScanReason,
+        result: Result<Vec<Drive>, String>,
+    },
+    DriveLoaded {
+        drive_id: String,
+        result: Result<Vec<Episode>, String>,
+    },
     SyncProgress(TransferProgress),
     SyncDone(Result<SyncOutcome, String>),
     Deleted(Result<(), String>),
-    Saved { what: &'static str, result: Result<(), String> },
+    Saved {
+        what: &'static str,
+        result: Result<(), String>,
+    },
 }
 
 /// Why drives were scanned, which decides what the answer does.
@@ -92,7 +104,14 @@ pub struct Jobs {
 impl Jobs {
     pub fn new(inline: bool) -> Self {
         let (tx, rx) = channel();
-        Jobs { inline, emit: Emit { tx, waker: Arc::new(Mutex::new(None)) }, rx }
+        Jobs {
+            inline,
+            emit: Emit {
+                tx,
+                waker: Arc::new(Mutex::new(None)),
+            },
+            rx,
+        }
     }
 
     pub fn inline(&self) -> bool {
@@ -105,7 +124,11 @@ impl Jobs {
         }
     }
 
-    pub fn spawn(&self, backend: &Arc<dyn Backend>, f: impl FnOnce(&dyn Backend, &Emit) + Send + 'static) {
+    pub fn spawn(
+        &self,
+        backend: &Arc<dyn Backend>,
+        f: impl FnOnce(&dyn Backend, &Emit) + Send + 'static,
+    ) {
         let backend = backend.clone();
         let emit = self.emit.clone();
         if self.inline {
@@ -217,7 +240,11 @@ impl State {
 
     pub fn log(&mut self, message: impl Into<String>, level: Level) {
         let timestamp = chrono::Utc::now().timestamp_millis();
-        self.debug_messages.push(DebugMessage { timestamp, message: message.into(), level });
+        self.debug_messages.push(DebugMessage {
+            timestamp,
+            message: message.into(),
+            level,
+        });
         if self.debug_messages.len() > 500 {
             let extra = self.debug_messages.len() - 500;
             self.debug_messages.drain(..extra);
@@ -257,10 +284,17 @@ impl State {
     }
 
     pub fn selected(&self, pane: Pane) -> Vec<Episode> {
-        self.list(pane).iter().filter(|e| e.selected).cloned().collect()
+        self.list(pane)
+            .iter()
+            .filter(|e| e.selected)
+            .cloned()
+            .collect()
     }
 
     pub fn settings(&self) -> Settings {
-        Settings { theme: self.saved_theme.clone(), favorite_drives: self.favorites.clone() }
+        Settings {
+            theme: self.saved_theme.clone(),
+            favorite_drives: self.favorites.clone(),
+        }
     }
 }

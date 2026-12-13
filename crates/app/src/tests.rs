@@ -48,7 +48,14 @@ fn ch(rt: &mut Runtime<State>, c: &str) {
 }
 
 fn ctrl(rt: &mut Runtime<State>, c: &str) {
-    press(rt, Key::Text(c.into()), Mods { ctrl: true, ..Mods::default() });
+    press(
+        rt,
+        Key::Text(c.into()),
+        Mods {
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
 }
 
 fn key(rt: &mut Runtime<State>, k: Key) {
@@ -68,7 +75,10 @@ fn click(rt: &mut Runtime<State>, k: &str) {
 fn until(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
     let start = Instant::now();
     while !done(&rt.state) {
-        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out waiting for {what}"
+        );
         rt.frame(DT);
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -116,7 +126,11 @@ fn keys_move_the_cursor_and_switch_panes() {
     ch(&mut rt, "l");
     assert_eq!(rt.state.focused, Pane::Drive);
     ch(&mut rt, "j");
-    assert_eq!((rt.state.drive_index, rt.state.mac_index), (1, 0), "moves the focused pane only");
+    assert_eq!(
+        (rt.state.drive_index, rt.state.mac_index),
+        (1, 0),
+        "moves the focused pane only"
+    );
     ch(&mut rt, "h");
     assert_eq!(rt.state.focused, Pane::Mac);
     key(&mut rt, Key::Right);
@@ -147,7 +161,10 @@ fn ctrl_d_and_ctrl_u_page_and_the_cursor_stays_in_view() {
     }
     let row = rt.presented("mac-row-36").unwrap().0;
     let list = rt.presented("mac-scroll").unwrap().0;
-    assert!(row[1] >= list[1] - 0.5 && row[1] + row[3] <= list[1] + list[3] + 0.5, "row {row:?} inside {list:?}");
+    assert!(
+        row[1] >= list[1] - 0.5 && row[1] + row[3] <= list[1] + list[3] + 0.5,
+        "row {row:?} inside {list:?}"
+    );
     ctrl(&mut rt, "u");
     assert_eq!(rt.state.mac_index, 36 - page);
     // The page keys do too.
@@ -165,7 +182,10 @@ fn space_a_and_escape_select() {
     ch(&mut rt, "a");
     assert!(rt.state.mac.iter().all(|e| e.selected));
     ch(&mut rt, "a");
-    assert!(rt.state.mac.iter().all(|e| !e.selected), "a toggles all off when all are on");
+    assert!(
+        rt.state.mac.iter().all(|e| !e.selected),
+        "a toggles all off when all are on"
+    );
     ch(&mut rt, "j");
     ch(&mut rt, " ");
     ch(&mut rt, "j");
@@ -185,9 +205,15 @@ fn clicks_move_the_cursor_select_and_focus_panes() {
     let (mut rt, _) = started();
     click(&mut rt, "mac-row-2");
     assert_eq!(rt.state.mac_index, 2);
-    assert!(!rt.state.mac[2].selected, "the first click moves the cursor");
+    assert!(
+        !rt.state.mac[2].selected,
+        "the first click moves the cursor"
+    );
     click(&mut rt, "mac-row-2");
-    assert!(rt.state.mac[2].selected, "a click on the cursor row selects it");
+    assert!(
+        rt.state.mac[2].selected,
+        "a click on the cursor row selects it"
+    );
     click(&mut rt, "drive-row-1");
     assert_eq!((rt.state.focused, rt.state.drive_index), (Pane::Drive, 1));
     assert!(!rt.state.drive_eps[1].selected);
@@ -227,7 +253,11 @@ fn the_drive_selector_scans_favourites_and_switches_drives() {
     assert_eq!(rt.state.drive_menu_index, 1);
     ctrl(&mut rt, "f");
     assert!(rt.state.is_favorite("demo-echo"));
-    assert_eq!(b.saved_settings().favorite_drives, vec!["demo-echo".to_string()], "saved through the backend");
+    assert_eq!(
+        b.saved_settings().favorite_drives,
+        vec!["demo-echo".to_string()],
+        "saved through the backend"
+    );
     key(&mut rt, Key::Enter);
     assert_eq!(rt.state.view, AppView::Normal);
     assert_eq!(rt.state.current_drive.as_ref().unwrap().id, "demo-echo");
@@ -257,13 +287,20 @@ fn the_theme_picker_previews_reverts_and_saves() {
     ch(&mut rt, "j");
     assert_eq!(rt.state.theme, "Cyberdream", "previews live");
     key(&mut rt, Key::Escape);
-    assert_eq!((rt.state.view, rt.state.theme.as_str()), (AppView::Normal, "Catppuccin"), "escape reverts");
+    assert_eq!(
+        (rt.state.view, rt.state.theme.as_str()),
+        (AppView::Normal, "Catppuccin"),
+        "escape reverts"
+    );
 
     ctrl(&mut rt, "t");
     key(&mut rt, Key::Down);
     key(&mut rt, Key::Down);
     key(&mut rt, Key::Enter);
-    assert_eq!((rt.state.theme.as_str(), rt.state.saved_theme.as_str()), ("Dracula", "Dracula"));
+    assert_eq!(
+        (rt.state.theme.as_str(), rt.state.saved_theme.as_str()),
+        ("Dracula", "Dracula")
+    );
     assert_eq!(b.saved_settings().theme, "Dracula");
 
     // A click outside closes it like escape.
@@ -275,7 +312,10 @@ fn the_theme_picker_previews_reverts_and_saves() {
     rt.pointer_up(10.0, 700.0);
     rt.frame(DT);
     rt.frame(DT);
-    assert_eq!((rt.state.view, rt.state.theme.as_str()), (AppView::Normal, "Dracula"));
+    assert_eq!(
+        (rt.state.view, rt.state.theme.as_str()),
+        (AppView::Normal, "Dracula")
+    );
 }
 
 #[test]
@@ -288,7 +328,10 @@ fn the_debug_log_opens_copies_and_closes() {
     assert_eq!(rt.state.debug_menu_index, n - 1, "opens on the newest line");
     ch(&mut rt, "k");
     key(&mut rt, Key::Enter);
-    assert_eq!(rt.state.debug_messages.last().unwrap().message, "Copied to clipboard");
+    assert_eq!(
+        rt.state.debug_messages.last().unwrap().message,
+        "Copied to clipboard"
+    );
     key(&mut rt, Key::Escape);
     assert_eq!(rt.state.view, AppView::Normal);
     // `x` opens it only in debug mode.
@@ -304,7 +347,11 @@ fn delete_asks_first_then_removes_files_and_rescans() {
     let (mut rt, b) = started();
     key(&mut rt, Key::Tab);
     ch(&mut rt, "d");
-    assert_eq!(rt.state.view, AppView::Normal, "nothing selected, nothing to confirm");
+    assert_eq!(
+        rt.state.view,
+        AppView::Normal,
+        "nothing selected, nothing to confirm"
+    );
     ch(&mut rt, " ");
     ch(&mut rt, "j");
     ch(&mut rt, " ");
@@ -337,7 +384,11 @@ fn sync_needs_a_selection_on_the_mac_side() {
     key(&mut rt, Key::Tab);
     ch(&mut rt, "a");
     ch(&mut rt, "s");
-    assert_eq!(rt.state.view, AppView::Normal, "s does nothing in the drive pane");
+    assert_eq!(
+        rt.state.view,
+        AppView::Normal,
+        "s does nothing in the drive pane"
+    );
 }
 
 fn threaded(step_ms: u64) -> (Runtime<State>, Arc<DemoBackend>) {
@@ -347,7 +398,9 @@ fn threaded(step_ms: u64) -> (Runtime<State>, Arc<DemoBackend>) {
         sync_steps: 40,
     }));
     let mut rt = runtime(b.clone(), false);
-    until(&mut rt, "startup", |s| !s.loading_mac && !s.loading_drive && !s.drive_eps.is_empty());
+    until(&mut rt, "startup", |s| {
+        !s.loading_mac && !s.loading_drive && !s.drive_eps.is_empty()
+    });
     (rt, b)
 }
 
@@ -362,12 +415,17 @@ fn sync_shows_progress_then_copies_and_rescans() {
     ch(&mut rt, "s");
     assert_eq!(rt.state.view, AppView::Syncing);
     assert!(rt.find("transfer-panel").is_some());
-    until(&mut rt, "progress", |s| s.progress.total_files == 2 && s.progress.bytes_transferred > 0);
+    until(&mut rt, "progress", |s| {
+        s.progress.total_files == 2 && s.progress.bytes_transferred > 0
+    });
     assert!(rt.state.progress.total_bytes > 0 && rt.state.progress.speed > 0.0);
     until(&mut rt, "the sync to finish", |s| s.view == AppView::Normal);
     until(&mut rt, "the rescan", |s| s.drive_eps.len() == 11);
     assert_eq!(b.files_on("demo-walkman").len(), 11);
-    assert!(rt.state.mac.iter().all(|e| !e.selected), "selection clears after a sync");
+    assert!(
+        rt.state.mac.iter().all(|e| !e.selected),
+        "selection clears after a sync"
+    );
     assert!(rt.state.error.is_empty());
 }
 
@@ -385,9 +443,17 @@ fn escape_cancels_a_sync() {
     key(&mut rt, Key::Escape);
     until(&mut rt, "the cancel", |s| s.view == AppView::Normal);
     assert_eq!(b.files_on("demo-walkman").len(), 9, "nothing copied");
-    assert!(rt.state.debug_messages.iter().any(|m| m.message == "Sync cancelled by user"));
+    assert!(
+        rt.state
+            .debug_messages
+            .iter()
+            .any(|m| m.message == "Sync cancelled by user")
+    );
     assert!(rt.state.error.is_empty());
-    assert!(rt.state.mac.iter().all(|e| e.selected), "a cancelled sync keeps the selection");
+    assert!(
+        rt.state.mac.iter().all(|e| e.selected),
+        "a cancelled sync keeps the selection"
+    );
 }
 
 #[test]
@@ -398,7 +464,10 @@ fn drives_appearing_and_disappearing_are_noticed() {
     for _ in 0..150 {
         rt.frame(DT);
     }
-    assert!(rt.state.current_drive.is_none(), "the current drive went away");
+    assert!(
+        rt.state.current_drive.is_none(),
+        "the current drive went away"
+    );
     assert!(rt.state.drive_eps.is_empty());
     assert_eq!(rt.state.drives.len(), 2);
     assert!(rt.state.mac.iter().all(|e| !e.on_drive));
@@ -407,7 +476,11 @@ fn drives_appearing_and_disappearing_are_noticed() {
         rt.frame(DT);
     }
     assert_eq!(rt.state.drives.len(), 3);
-    assert_eq!(rt.state.current_drive.as_ref().unwrap().id, "demo-walkman", "a drive appearing is selected when none is");
+    assert_eq!(
+        rt.state.current_drive.as_ref().unwrap().id,
+        "demo-walkman",
+        "a drive appearing is selected when none is"
+    );
     assert_eq!(rt.state.drive_eps.len(), 9);
 }
 
@@ -421,7 +494,10 @@ fn refresh_reloads_and_is_debounced() {
     assert!(rt.state.error.is_empty());
     rt.state.mac.clear();
     ch(&mut rt, "r");
-    assert!(rt.state.mac.is_empty(), "a second r within a second is ignored");
+    assert!(
+        rt.state.mac.is_empty(),
+        "a second r within a second is ignored"
+    );
     for _ in 0..70 {
         rt.frame(DT);
     }
@@ -443,11 +519,26 @@ fn q_and_ctrl_c_quit_from_any_view() {
 #[test]
 fn keys_map_to_action_names() {
     let ev = |key, mods| KeyEvent { key, mods };
-    let c = Mods { ctrl: true, ..Mods::default() };
-    assert_eq!(keys::key_name(&ev(Key::Text(" ".into()), Mods::default())), Some(("space".into(), false)));
-    assert_eq!(keys::key_name(&ev(Key::Text("\u{14}".into()), c)), Some(("t".into(), true)));
-    assert_eq!(keys::key_name(&ev(Key::Command('t'), c)), Some(("t".into(), true)));
-    assert_eq!(keys::key_name(&ev(Key::Function(1), Mods::default())), Some(("f1".into(), false)));
+    let c = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    assert_eq!(
+        keys::key_name(&ev(Key::Text(" ".into()), Mods::default())),
+        Some(("space".into(), false))
+    );
+    assert_eq!(
+        keys::key_name(&ev(Key::Text("\u{14}".into()), c)),
+        Some(("t".into(), true))
+    );
+    assert_eq!(
+        keys::key_name(&ev(Key::Command('t'), c)),
+        Some(("t".into(), true))
+    );
+    assert_eq!(
+        keys::key_name(&ev(Key::Function(1), Mods::default())),
+        Some(("f1".into(), false))
+    );
     assert_eq!(keys::hint_action("ctrl+t"), ("t".into(), true));
     assert_eq!(keys::hint_action("esc"), ("escape".into(), false));
     assert_eq!(keys::hint_action("↓"), ("down".into(), false));

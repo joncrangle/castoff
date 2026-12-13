@@ -394,7 +394,10 @@ fn c(s: &str) -> Color {
 
 impl Colors {
     pub fn of(name: &str) -> Colors {
-        let p = THEMES.iter().find(|(n, _)| *n == name).map_or(CATPPUCCIN, |(_, p)| *p);
+        let p = THEMES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(CATPPUCCIN, |(_, p)| *p);
         Colors::from_palette(&p)
     }
 
@@ -446,9 +449,24 @@ mod tests {
     fn every_theme_parses_and_names_are_unique() {
         for (name, p) in THEMES {
             for s in [
-                p.bg_base, p.bg_surface, p.bg_element, p.bg_header, p.fg_base, p.fg_sub, p.fg_dim,
-                p.border_base, p.border_focus, p.item_focus, p.item_select, p.item_marker, p.progress,
-                p.key_bind, p.stat_error, p.stat_warn, p.stat_success, p.stat_info,
+                p.bg_base,
+                p.bg_surface,
+                p.bg_element,
+                p.bg_header,
+                p.fg_base,
+                p.fg_sub,
+                p.fg_dim,
+                p.border_base,
+                p.border_focus,
+                p.item_focus,
+                p.item_select,
+                p.item_marker,
+                p.progress,
+                p.key_bind,
+                p.stat_error,
+                p.stat_warn,
+                p.stat_success,
+                p.stat_info,
             ] {
                 assert!(hex(s).is_some(), "{name}: {s}");
             }

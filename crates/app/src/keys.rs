@@ -72,7 +72,9 @@ fn key_label(name: &str, ev: &KeyEvent) -> String {
 
 /// `AppSpec::on_key`.
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some((mut name, mut ctrl)) = key_name(ev) else { return false };
+    let Some((mut name, mut ctrl)) = key_name(ev) else {
+        return false;
+    };
     // Ctrl+U and Ctrl+D page.
     if ctrl && name == "u" {
         name = "pageup".into();
@@ -113,8 +115,12 @@ pub fn row_key(pane: Pane, i: usize) -> String {
 pub fn reveal(s: &State, tx: &mut Tx) {
     match s.view {
         AppView::Normal => tx.scroll_into_view(row_key(s.focused, s.index(s.focused))),
-        AppView::DriveSelection => tx.scroll_into_view(format!("drive-item-{}", s.drive_menu_index)),
-        AppView::ThemeSelection => tx.scroll_into_view(format!("theme-item-{}", s.theme_menu_index)),
+        AppView::DriveSelection => {
+            tx.scroll_into_view(format!("drive-item-{}", s.drive_menu_index))
+        }
+        AppView::ThemeSelection => {
+            tx.scroll_into_view(format!("theme-item-{}", s.theme_menu_index))
+        }
         AppView::Debug => tx.scroll_into_view(format!("debug-item-{}", s.debug_menu_index)),
         _ => {}
     }
@@ -152,13 +158,20 @@ pub fn act(s: &mut State, key: &str, ctrl: bool, tx: &mut Tx) {
 fn move_cursor(s: &mut State, delta: isize) {
     let pane = s.focused;
     let len = s.list(pane).len();
-    let i = if len == 0 { 0 } else { (s.index(pane) as isize + delta).clamp(0, len as isize - 1) as usize };
+    let i = if len == 0 {
+        0
+    } else {
+        (s.index(pane) as isize + delta).clamp(0, len as isize - 1) as usize
+    };
     s.set_index(pane, i);
 }
 
 fn normal(s: &mut State, key: &str, ctrl: bool, tx: &mut Tx) {
     if ctrl && key == "t" {
-        s.theme_menu_index = THEMES.iter().position(|(n, _)| *n == s.saved_theme).unwrap_or(0);
+        s.theme_menu_index = THEMES
+            .iter()
+            .position(|(n, _)| *n == s.saved_theme)
+            .unwrap_or(0);
         s.view = AppView::ThemeSelection;
         return;
     }
@@ -174,7 +187,13 @@ fn normal(s: &mut State, key: &str, ctrl: bool, tx: &mut Tx) {
         "end" => move_cursor(s, isize::MAX / 2),
         "left" | "h" => s.focused = Pane::Mac,
         "right" | "l" => s.focused = Pane::Drive,
-        "tab" => s.focused = if pane == Pane::Mac { Pane::Drive } else { Pane::Mac },
+        "tab" => {
+            s.focused = if pane == Pane::Mac {
+                Pane::Drive
+            } else {
+                Pane::Mac
+            }
+        }
         "f" if !ctrl => {
             s.drive_menu_index = 0;
             s.view = AppView::DriveSelection;
@@ -271,7 +290,9 @@ fn drive_selection(s: &mut State, key: &str, ctrl: bool, _tx: &mut Tx) {
     match key {
         "escape" => s.view = AppView::Normal,
         "up" | "k" => s.drive_menu_index = s.drive_menu_index.saturating_sub(1),
-        "down" | "j" => s.drive_menu_index = (s.drive_menu_index + 1).min(s.drives.len().saturating_sub(1)),
+        "down" | "j" => {
+            s.drive_menu_index = (s.drive_menu_index + 1).min(s.drives.len().saturating_sub(1))
+        }
         "return" | "enter" => {
             if let Some(drive) = s.drives.get(s.drive_menu_index).cloned() {
                 s.view = AppView::Normal;
@@ -292,7 +313,10 @@ fn debug(s: &mut State, key: &str, tx: &mut Tx) {
     match key {
         "escape" => s.view = AppView::Normal,
         "up" | "k" => s.debug_menu_index = s.debug_menu_index.saturating_sub(1),
-        "down" | "j" => s.debug_menu_index = (s.debug_menu_index + 1).min(s.debug_messages.len().saturating_sub(1)),
+        "down" | "j" => {
+            s.debug_menu_index =
+                (s.debug_menu_index + 1).min(s.debug_messages.len().saturating_sub(1))
+        }
         "return" | "enter" => {
             if let Some(m) = s.debug_messages.get(s.debug_menu_index) {
                 tx.copy(m.message.clone());

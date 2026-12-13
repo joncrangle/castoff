@@ -29,8 +29,14 @@ pub fn boot(s: &mut State) {
     let generation = s.mac_generation;
     s.jobs.spawn(&s.backend, move |b, emit| {
         emit.send(Msg::Settings(b.load_settings()));
-        emit.send(Msg::MacLoaded { generation, result: b.load_mac_episodes() });
-        emit.send(Msg::DrivesScanned { reason: ScanReason::Full, result: b.scan_drives() });
+        emit.send(Msg::MacLoaded {
+            generation,
+            result: b.load_mac_episodes(),
+        });
+        emit.send(Msg::DrivesScanned {
+            reason: ScanReason::Full,
+            result: b.scan_drives(),
+        });
     });
 }
 
@@ -38,7 +44,10 @@ pub fn boot(s: &mut State) {
 pub fn scan_for_drives(s: &mut State) {
     s.scanning = true;
     s.jobs.spawn(&s.backend, |b, emit| {
-        emit.send(Msg::DrivesScanned { reason: ScanReason::Full, result: b.scan_drives() });
+        emit.send(Msg::DrivesScanned {
+            reason: ScanReason::Full,
+            result: b.scan_drives(),
+        });
     });
 }
 
@@ -47,7 +56,10 @@ pub fn load_drive(s: &mut State, drive: Drive) {
     s.loading_drive = true;
     s.jobs.spawn(&s.backend, move |b, emit| {
         let result = b.scan_drive(&drive);
-        emit.send(Msg::DriveLoaded { drive_id: drive.id.clone(), result });
+        emit.send(Msg::DriveLoaded {
+            drive_id: drive.id.clone(),
+            result,
+        });
     });
 }
 
@@ -71,10 +83,16 @@ pub fn refresh(s: &mut State) {
     let generation = s.mac_generation;
     let drive = s.current_drive.clone();
     s.jobs.spawn(&s.backend, move |b, emit| {
-        emit.send(Msg::MacLoaded { generation, result: b.load_mac_episodes() });
+        emit.send(Msg::MacLoaded {
+            generation,
+            result: b.load_mac_episodes(),
+        });
         if let Some(drive) = drive {
             let result = b.scan_drive(&drive);
-            emit.send(Msg::DriveLoaded { drive_id: drive.id.clone(), result });
+            emit.send(Msg::DriveLoaded {
+                drive_id: drive.id.clone(),
+                result,
+            });
         }
     });
     if s.current_drive.is_none() {
@@ -92,11 +110,17 @@ pub fn start_sync(s: &mut State, episodes: Vec<Episode>) {
     if episodes.is_empty() {
         return;
     }
-    s.progress = TransferProgress { current_file: "Preparing...".into(), ..Default::default() };
+    s.progress = TransferProgress {
+        current_file: "Preparing...".into(),
+        ..Default::default()
+    };
     s.view = AppView::Syncing;
     let cancel = Arc::new(AtomicBool::new(false));
     s.sync_cancel = Some(cancel.clone());
-    s.log(format!("Syncing {} episode(s) to {}", episodes.len(), drive.name), Level::Info);
+    s.log(
+        format!("Syncing {} episode(s) to {}", episodes.len(), drive.name),
+        Level::Info,
+    );
     s.jobs.spawn(&s.backend, move |b, emit| {
         let mut progress = |p: TransferProgress| emit.send(Msg::SyncProgress(p));
         let result = b.sync(&episodes, &drive, &cancel, &mut progress);
@@ -120,7 +144,10 @@ pub fn delete_selected(s: &mut State) {
         return;
     }
     s.loading_drive = true;
-    s.log(format!("Deleting {} file(s) from drive", selected.len()), Level::Info);
+    s.log(
+        format!("Deleting {} file(s) from drive", selected.len()),
+        Level::Info,
+    );
     s.jobs.spawn(&s.backend, move |b, emit| {
         emit.send(Msg::Deleted(b.delete_from_drive(&selected)));
     });
@@ -129,7 +156,10 @@ pub fn delete_selected(s: &mut State) {
 fn save(s: &mut State, what: &'static str) {
     let settings = s.settings();
     s.jobs.spawn(&s.backend, move |b, emit| {
-        emit.send(Msg::Saved { what, result: b.save_settings(&settings) });
+        emit.send(Msg::Saved {
+            what,
+            result: b.save_settings(&settings),
+        });
     });
 }
 
@@ -189,7 +219,10 @@ pub fn apply(s: &mut State, msg: Msg) {
             s.loading_mac = false;
             match result {
                 Ok(episodes) => {
-                    s.log(format!("Loaded {} Mac episodes", episodes.len()), Level::Info);
+                    s.log(
+                        format!("Loaded {} Mac episodes", episodes.len()),
+                        Level::Info,
+                    );
                     s.mac = episodes;
                     s.mac_index = clamp(s.mac_index, s.mac.len());
                     remark(s);
@@ -200,7 +233,10 @@ pub fn apply(s: &mut State, msg: Msg) {
                 }
             }
         }
-        Msg::DrivesScanned { reason: ScanReason::Full, result } => {
+        Msg::DrivesScanned {
+            reason: ScanReason::Full,
+            result,
+        } => {
             s.scanning = false;
             match result {
                 Ok(mut drives) => {
@@ -209,7 +245,12 @@ pub fn apply(s: &mut State, msg: Msg) {
                     s.drives = drives;
                     s.drive_menu_index = 0;
                     if s.current_drive.is_none() {
-                        let pick = s.drives.iter().find(|d| s.is_favorite(&d.id)).or(s.drives.first()).cloned();
+                        let pick = s
+                            .drives
+                            .iter()
+                            .find(|d| s.is_favorite(&d.id))
+                            .or(s.drives.first())
+                            .cloned();
                         match pick {
                             Some(drive) => select_drive(s, drive),
                             None => s.loading_drive = false,
@@ -229,7 +270,10 @@ pub fn apply(s: &mut State, msg: Msg) {
                 }
             }
         }
-        Msg::DrivesScanned { reason: ScanReason::Watch, result } => {
+        Msg::DrivesScanned {
+            reason: ScanReason::Watch,
+            result,
+        } => {
             s.watch_in_flight = false;
             match result {
                 Ok(now) => watch_answer(s, now),
@@ -243,7 +287,10 @@ pub fn apply(s: &mut State, msg: Msg) {
             s.loading_drive = false;
             match result {
                 Ok(episodes) => {
-                    s.log(format!("Loaded {} drive episodes", episodes.len()), Level::Info);
+                    s.log(
+                        format!("Loaded {} drive episodes", episodes.len()),
+                        Level::Info,
+                    );
                     s.drive_eps = episodes;
                     s.drive_index = clamp(s.drive_index, s.drive_eps.len());
                     remark(s);
@@ -266,12 +313,16 @@ pub fn apply(s: &mut State, msg: Msg) {
             s.view = AppView::Normal;
             match result {
                 Ok(SyncOutcome::Complete { copied, failed }) => {
-                    s.log(format!("Sync complete: {copied} copied, {} failed", failed.len()), Level::Info);
+                    s.log(
+                        format!("Sync complete: {copied} copied, {} failed", failed.len()),
+                        Level::Info,
+                    );
                     for (file, err) in &failed {
                         s.log(format!("{file}: {err}"), Level::Error);
                     }
                     if let Some((file, err)) = failed.first() {
-                        s.error = format!("{} file(s) failed to copy ({file}: {err})", failed.len());
+                        s.error =
+                            format!("{} file(s) failed to copy ({file}: {err})", failed.len());
                     }
                     after_sync(s);
                 }
@@ -320,11 +371,23 @@ fn after_sync(s: &mut State) {
 
 /// Drives that appeared or disappeared, from the difference between two scans.
 fn watch_answer(s: &mut State, now: Vec<Drive>) {
-    let gone: Vec<Drive> = s.drives.iter().filter(|d| !now.iter().any(|n| n.id == d.id)).cloned().collect();
-    let new: Vec<Drive> = now.iter().filter(|n| !s.drives.iter().any(|d| d.id == n.id)).cloned().collect();
+    let gone: Vec<Drive> = s
+        .drives
+        .iter()
+        .filter(|d| !now.iter().any(|n| n.id == d.id))
+        .cloned()
+        .collect();
+    let new: Vec<Drive> = now
+        .iter()
+        .filter(|n| !s.drives.iter().any(|d| d.id == n.id))
+        .cloned()
+        .collect();
     for drive in gone {
         s.drives.retain(|d| d.id != drive.id);
-        s.log(format!("Drive disappeared: {} ({})", drive.name, drive.id), Level::Info);
+        s.log(
+            format!("Drive disappeared: {} ({})", drive.name, drive.id),
+            Level::Info,
+        );
         if s.current_drive.as_ref().is_some_and(|d| d.id == drive.id) {
             s.current_drive = None;
             s.drive_eps.clear();
@@ -338,7 +401,10 @@ fn watch_answer(s: &mut State, now: Vec<Drive>) {
         let mut drives = std::mem::take(&mut s.drives);
         sort_favorites_first(s, &mut drives);
         s.drives = drives;
-        s.log(format!("Drive appeared: {} ({})", drive.name, drive.id), Level::Info);
+        s.log(
+            format!("Drive appeared: {} ({})", drive.name, drive.id),
+            Level::Info,
+        );
         if s.current_drive.is_none() {
             select_drive(s, drive);
         }
@@ -391,7 +457,10 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             s.watch_in_flight = true;
             s.next_drive_watch = clock + DRIVE_WATCH_SECS;
             s.jobs.spawn(&s.backend, |b, emit| {
-                emit.send(Msg::DrivesScanned { reason: ScanReason::Watch, result: b.scan_drives() });
+                emit.send(Msg::DrivesScanned {
+                    reason: ScanReason::Watch,
+                    result: b.scan_drives(),
+                });
             });
             // An inline job has answered already.
             for msg in s.jobs.drain() {
@@ -399,7 +468,9 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 changed = true;
             }
         }
-        tx.wake_after(Duration::from_secs_f64((s.next_drive_watch - clock).max(0.05)));
+        tx.wake_after(Duration::from_secs_f64(
+            (s.next_drive_watch - clock).max(0.05),
+        ));
     }
     changed
 }

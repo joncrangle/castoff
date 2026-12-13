@@ -79,7 +79,10 @@ fn fixed_log(s: &mut State) {
     // 2026-01-23 09:41:00 UTC onwards, so the log reads the same on every run.
     let base = 1_769_161_260_000i64;
     let lines: &[(&str, Level)] = &[
-        ("Loaded settings: theme Catppuccin, 1 favourite drive", Level::Info),
+        (
+            "Loaded settings: theme Catppuccin, 1 favourite drive",
+            Level::Info,
+        ),
         ("Loaded 37 Mac episodes", Level::Info),
         ("Found 3 drives", Level::Info),
         ("Loaded 9 drive episodes", Level::Info),
@@ -87,14 +90,21 @@ fn fixed_log(s: &mut State) {
         ("Slow scan of /Volumes/SANDISK CLIP (2.4 s)", Level::Warn),
         ("Syncing 3 episode(s) to WALKMAN", Level::Info),
         ("Sync complete: 3 copied, 0 failed", Level::Info),
-        ("Could not tag \"Insomnia Requests Hour.mp3\": ID3 frame too large", Level::Error),
+        (
+            "Could not tag \"Insomnia Requests Hour.mp3\": ID3 frame too large",
+            Level::Error,
+        ),
         ("Drive disappeared: ECHO MINI (demo-echo)", Level::Info),
         ("Copied to clipboard", Level::Info),
     ];
     s.debug_messages = lines
         .iter()
         .enumerate()
-        .map(|(i, (m, l))| DebugMessage { timestamp: base + i as i64 * 7_300, message: m.to_string(), level: *l })
+        .map(|(i, (m, l))| DebugMessage {
+            timestamp: base + i as i64 * 7_300,
+            message: m.to_string(),
+            level: *l,
+        })
         .collect();
 }
 
@@ -109,7 +119,10 @@ fn select_some(s: &mut State, pane: Pane, rows: &[usize]) {
 fn theme_scene(s: &mut State, name: &str) {
     with_backend(
         s,
-        DemoBackend::instant().with_settings(Settings { theme: name.into(), favorite_drives: vec!["demo-walkman".into()] }),
+        DemoBackend::instant().with_settings(Settings {
+            theme: name.into(),
+            favorite_drives: vec!["demo-walkman".into()],
+        }),
     );
     settle(s);
     s.mac_index = 2;
@@ -154,12 +167,16 @@ const SCENES: &[Scene] = &[
     }),
     ("error", |s| {
         settle(s);
-        s.error = "Could not open the Podcasts library: database is locked (MTLibrary.sqlite)".into();
+        s.error =
+            "Could not open the Podcasts library: database is locked (MTLibrary.sqlite)".into();
     }),
     ("drive-selector", |s| {
         with_backend(
             s,
-            DemoBackend::instant().with_settings(Settings { theme: "Catppuccin".into(), favorite_drives: vec!["demo-echo".into()] }),
+            DemoBackend::instant().with_settings(Settings {
+                theme: "Catppuccin".into(),
+                favorite_drives: vec!["demo-echo".into()],
+            }),
         );
         settle(s);
         s.view = AppView::DriveSelection;
@@ -193,7 +210,10 @@ const SCENES: &[Scene] = &[
     ("theme-picker", |s| {
         settle(s);
         s.view = AppView::ThemeSelection;
-        s.theme_menu_index = THEMES.iter().position(|(n, _)| *n == "Tokyo Night").unwrap_or(0);
+        s.theme_menu_index = THEMES
+            .iter()
+            .position(|(n, _)| *n == "Tokyo Night")
+            .unwrap_or(0);
         s.theme = "Tokyo Night".into();
         s.reveal_pending = true;
     }),
@@ -231,9 +251,17 @@ pub fn spec() -> AppSpec<State> {
 
 fn main() {
     // Before the window: `castoff --version`, as the release tooling and package tests expect.
-    if std::env::args().skip(1).any(|a| a == "--version" || a == "-V") {
+    if std::env::args()
+        .skip(1)
+        .any(|a| a == "--version" || a == "-V")
+    {
         println!("castoff v{}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    rune::App::new(spec()).chrome(rune::Chrome { traffic_lights: Some((18.0, 21.0)), ..rune::Chrome::DEFAULT }).run();
+    rune::App::new(spec())
+        .chrome(rune::Chrome {
+            traffic_lights: Some((18.0, 21.0)),
+            ..rune::Chrome::DEFAULT
+        })
+        .run();
 }

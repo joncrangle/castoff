@@ -44,7 +44,10 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: "Catppuccin".into(), favorite_drives: Vec::new() }
+        Settings {
+            theme: "Catppuccin".into(),
+            favorite_drives: Vec::new(),
+        }
     }
 }
 
@@ -62,7 +65,10 @@ pub struct TransferProgress {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SyncOutcome {
     /// `failed` is (file, error) per episode that could not be copied.
-    Complete { copied: usize, failed: Vec<(String, String)> },
+    Complete {
+        copied: usize,
+        failed: Vec<(String, String)>,
+    },
     /// Nothing to copy: every requested episode is already on the drive.
     AlreadySynced,
     /// `cancel` was set; partial files are cleaned up.

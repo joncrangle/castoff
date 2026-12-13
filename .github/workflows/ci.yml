@@ -30,6 +30,8 @@ jobs:
       - name: Toolchain
         run: rustup show
       - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run Tests

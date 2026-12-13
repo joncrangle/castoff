@@ -20,61 +20,92 @@ const DAY: i64 = 86_400;
 
 /// (show, [(title, minutes)]), newest first within each show.
 const SHOWS: &[(&str, &[(&str, u32)])] = &[
-    ("The Long Signal", &[
-        ("Ep. 212 — The Radio Telescope in the Desert", 71),
-        ("Ep. 211 — Listening for Pulsars", 64),
-        ("Ep. 210 — Why the Night Sky Is Dark", 58),
-        ("Ep. 209 — A Short History of Static", 66),
-        ("Ep. 208 — The Wow! Signal, Revisited", 75),
-        ("Ep. 207 — Antennas All the Way Down", 52),
-    ]),
-    ("Tiny Histories", &[
-        ("The Paperclip", 24),
-        ("The Shipping Container", 31),
-        ("The Pencil Eraser", 22),
-        ("The Bicycle Bell", 19),
-        ("The Zip Fastener", 27),
-        ("The Teabag", 21),
-        ("The Safety Pin", 23),
-    ]),
-    ("Kitchen Table Science", &[
-        ("Why Bread Rises (and Sometimes Doesn’t)", 46),
-        ("The Physics of a Perfect Pancake", 41),
-        ("Salt, Ice and the Freezing Point", 38),
-        ("Caramel Is Just Controlled Burning", 44),
-        ("What Your Kettle Knows About Altitude", 36),
-    ]),
-    ("Field Notes with Ada Okafor", &[
-        ("142: Mapping Wetlands from a Canoe", 89),
-        ("141: The Return of the Beavers", 94),
-        ("140: Counting Moths at Midnight", 82),
-        ("139: How Lichens Tell Time", 77),
-        ("138: A Year in One Hedgerow", 101),
-        ("137: Rewilding a Parking Lot", 85),
-    ]),
-    ("The Margin", &[
-        ("Interest Rates, Explained with Pizza", 33),
-        ("Who Actually Sets the Price of Coffee?", 29),
-        ("The Strange Economics of Concert Tickets", 35),
-        ("Inflation’s Long Tail", 31),
-        ("Why Everything Is a Subscription Now", 28),
-    ]),
-    ("Night Shift Radio", &[
-        ("Live from the 3 a.m. Diner", 118),
-        ("Truckers, Bakers and Lighthouse Keepers", 124),
-        ("The Night Nurse Special", 109),
-        ("Insomnia Requests Hour", 96),
-    ]),
-    ("Build Log", &[
-        ("#58 Shipping a Desktop App in a Weekend", 54),
-        ("#57 The Case for Boring Technology", 61),
-        ("#56 Debugging by Bisecting Your Assumptions", 49),
-        ("#55 GPUs for People Who Draw Rectangles", 57),
-    ]),
+    (
+        "The Long Signal",
+        &[
+            ("Ep. 212 — The Radio Telescope in the Desert", 71),
+            ("Ep. 211 — Listening for Pulsars", 64),
+            ("Ep. 210 — Why the Night Sky Is Dark", 58),
+            ("Ep. 209 — A Short History of Static", 66),
+            ("Ep. 208 — The Wow! Signal, Revisited", 75),
+            ("Ep. 207 — Antennas All the Way Down", 52),
+        ],
+    ),
+    (
+        "Tiny Histories",
+        &[
+            ("The Paperclip", 24),
+            ("The Shipping Container", 31),
+            ("The Pencil Eraser", 22),
+            ("The Bicycle Bell", 19),
+            ("The Zip Fastener", 27),
+            ("The Teabag", 21),
+            ("The Safety Pin", 23),
+        ],
+    ),
+    (
+        "Kitchen Table Science",
+        &[
+            ("Why Bread Rises (and Sometimes Doesn’t)", 46),
+            ("The Physics of a Perfect Pancake", 41),
+            ("Salt, Ice and the Freezing Point", 38),
+            ("Caramel Is Just Controlled Burning", 44),
+            ("What Your Kettle Knows About Altitude", 36),
+        ],
+    ),
+    (
+        "Field Notes with Ada Okafor",
+        &[
+            ("142: Mapping Wetlands from a Canoe", 89),
+            ("141: The Return of the Beavers", 94),
+            ("140: Counting Moths at Midnight", 82),
+            ("139: How Lichens Tell Time", 77),
+            ("138: A Year in One Hedgerow", 101),
+            ("137: Rewilding a Parking Lot", 85),
+        ],
+    ),
+    (
+        "The Margin",
+        &[
+            ("Interest Rates, Explained with Pizza", 33),
+            ("Who Actually Sets the Price of Coffee?", 29),
+            ("The Strange Economics of Concert Tickets", 35),
+            ("Inflation’s Long Tail", 31),
+            ("Why Everything Is a Subscription Now", 28),
+        ],
+    ),
+    (
+        "Night Shift Radio",
+        &[
+            ("Live from the 3 a.m. Diner", 118),
+            ("Truckers, Bakers and Lighthouse Keepers", 124),
+            ("The Night Nurse Special", 109),
+            ("Insomnia Requests Hour", 96),
+        ],
+    ),
+    (
+        "Build Log",
+        &[
+            ("#58 Shipping a Desktop App in a Weekend", 54),
+            ("#57 The Case for Boring Technology", 61),
+            ("#56 Debugging by Bisecting Your Assumptions", 49),
+            ("#55 GPUs for People Who Draw Rectangles", 57),
+        ],
+    ),
 ];
 
 /// Which mac episodes (show index, episode index) start out on which drive.
-const WALKMAN_HAS: &[(usize, usize)] = &[(0, 1), (0, 2), (1, 0), (1, 3), (2, 2), (3, 1), (4, 0), (5, 1), (6, 2)];
+const WALKMAN_HAS: &[(usize, usize)] = &[
+    (0, 1),
+    (0, 2),
+    (1, 0),
+    (1, 3),
+    (2, 2),
+    (3, 1),
+    (4, 0),
+    (5, 1),
+    (6, 2),
+];
 const ECHO_HAS: &[(usize, usize)] = &[(1, 1), (3, 0), (4, 3)];
 
 #[derive(Clone, Copy, Debug)]
@@ -88,13 +119,24 @@ pub struct Timing {
 
 impl Timing {
     /// No waiting at all: what headless runs use, so a scene or script never races a thread.
-    pub const INSTANT: Timing = Timing { latency: Duration::ZERO, sync_step: Duration::ZERO, sync_steps: 24 };
+    pub const INSTANT: Timing = Timing {
+        latency: Duration::ZERO,
+        sync_step: Duration::ZERO,
+        sync_steps: 24,
+    };
     /// Headless recordings: no waiting, and enough steps that a sync paced at one a frame lasts
     /// about three seconds at 60 fps.
-    pub const RECORDED: Timing = Timing { latency: Duration::ZERO, sync_step: Duration::ZERO, sync_steps: 180 };
+    pub const RECORDED: Timing = Timing {
+        latency: Duration::ZERO,
+        sync_step: Duration::ZERO,
+        sync_steps: 180,
+    };
     /// What a person sees with `--demo`: short loads and a sync of about two and a half seconds.
-    pub const REALISTIC: Timing =
-        Timing { latency: Duration::from_millis(450), sync_step: Duration::from_millis(30), sync_steps: 84 };
+    pub const REALISTIC: Timing = Timing {
+        latency: Duration::from_millis(450),
+        sync_step: Duration::from_millis(30),
+        sync_steps: 84,
+    };
 }
 
 struct Data {
@@ -112,7 +154,15 @@ pub struct DemoBackend {
 }
 
 fn sanitize(s: &str) -> String {
-    s.chars().map(|c| if matches!(c, '/' | ':' | '\\' | '?' | '*' | '"' | '<' | '>' | '|') { '_' } else { c }).collect()
+    s.chars()
+        .map(|c| {
+            if matches!(c, '/' | ':' | '\\' | '?' | '*' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 fn mac_episodes() -> Vec<Episode> {
@@ -145,7 +195,11 @@ fn mac_episodes() -> Vec<Episode> {
 }
 
 fn drive_copy(ep: &Episode, drive: &Drive) -> Episode {
-    let path = drive.mount_point.join("podcasts").join(sanitize(&ep.show_name)).join(format!("{}.mp3", sanitize(&ep.title)));
+    let path = drive
+        .mount_point
+        .join("podcasts")
+        .join(sanitize(&ep.show_name))
+        .join(format!("{}.mp3", sanitize(&ep.title)));
     Episode {
         id: path.display().to_string(),
         title: ep.title.clone(),
@@ -203,7 +257,13 @@ impl DemoBackend {
         files.insert(drives[1].id.clone(), pick(ECHO_HAS, &drives[1]));
         files.insert(drives[2].id.clone(), Vec::new());
         DemoBackend {
-            data: Mutex::new(Data { settings: Settings::default(), mac, drives, files, unplugged: Vec::new() }),
+            data: Mutex::new(Data {
+                settings: Settings::default(),
+                mac,
+                drives,
+                files,
+                unplugged: Vec::new(),
+            }),
             timing,
         }
     }
@@ -303,7 +363,11 @@ impl Backend for DemoBackend {
             let have = d.files.get(&drive.id).cloned().unwrap_or_default();
             episodes
                 .iter()
-                .filter(|e| !have.iter().any(|h| h.show_name == e.show_name && h.title == e.title))
+                .filter(|e| {
+                    !have
+                        .iter()
+                        .any(|h| h.show_name == e.show_name && h.title == e.title)
+                })
                 .cloned()
                 .collect()
         };
@@ -360,7 +424,10 @@ impl Backend for DemoBackend {
         {
             *free = free.saturating_sub(total_bytes);
         }
-        Ok(SyncOutcome::Complete { copied: copied.len(), failed: Vec::new() })
+        Ok(SyncOutcome::Complete {
+            copied: copied.len(),
+            failed: Vec::new(),
+        })
     }
 
     fn delete_from_drive(&self, episodes: &[Episode]) -> Result<(), String> {
@@ -398,7 +465,10 @@ mod tests {
         assert!(mac.len() >= 30, "a few dozen episodes");
         let shows: std::collections::HashSet<_> = mac.iter().map(|e| e.show_name.clone()).collect();
         assert!(shows.len() >= 6);
-        assert!(mac.windows(2).all(|w| w[0].published >= w[1].published), "newest first");
+        assert!(
+            mac.windows(2).all(|w| w[0].published >= w[1].published),
+            "newest first"
+        );
         let drives = b.scan_drives().unwrap();
         assert_eq!(drives.len(), 3);
         assert_eq!(b.scan_drive(&drives[0]).unwrap().len(), WALKMAN_HAS.len());
@@ -410,12 +480,24 @@ mod tests {
         let mac = b.load_mac_episodes().unwrap();
         let drive = b.scan_drives().unwrap()[2].clone();
         let mut seen = Vec::new();
-        let out = b.sync(&mac[..3], &drive, &AtomicBool::new(false), &mut |p| seen.push(p)).unwrap();
-        assert_eq!(out, SyncOutcome::Complete { copied: 3, failed: vec![] });
+        let out = b
+            .sync(&mac[..3], &drive, &AtomicBool::new(false), &mut |p| {
+                seen.push(p)
+            })
+            .unwrap();
+        assert_eq!(
+            out,
+            SyncOutcome::Complete {
+                copied: 3,
+                failed: vec![]
+            }
+        );
         assert!(seen.len() > 3);
         assert_eq!(seen.last().unwrap().files_done, 3);
         assert_eq!(b.scan_drive(&drive).unwrap().len(), 3);
-        let again = b.sync(&mac[..3], &drive, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let again = b
+            .sync(&mac[..3], &drive, &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
         assert_eq!(again, SyncOutcome::AlreadySynced);
     }
 
@@ -424,7 +506,9 @@ mod tests {
         let b = DemoBackend::instant();
         let mac = b.load_mac_episodes().unwrap();
         let drive = b.scan_drives().unwrap()[2].clone();
-        let out = b.sync(&mac[..3], &drive, &AtomicBool::new(true), &mut |_| {}).unwrap();
+        let out = b
+            .sync(&mac[..3], &drive, &AtomicBool::new(true), &mut |_| {})
+            .unwrap();
         assert_eq!(out, SyncOutcome::Cancelled);
         assert!(b.scan_drive(&drive).unwrap().is_empty());
     }
@@ -437,6 +521,9 @@ mod tests {
         b.delete_from_drive(&files[..2]).unwrap();
         assert_eq!(b.scan_drive(&drive).unwrap().len(), files.len() - 2);
         let after = b.scan_drives().unwrap()[0].free_space.unwrap();
-        assert_eq!(after, drive.free_space.unwrap() + files[0].file_size + files[1].file_size);
+        assert_eq!(
+            after,
+            drive.free_space.unwrap() + files[0].file_size + files[1].file_size
+        );
     }
 }
