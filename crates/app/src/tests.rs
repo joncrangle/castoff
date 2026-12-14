@@ -261,7 +261,13 @@ fn a_click_selects_a_row_and_focuses_its_pane() {
     assert_eq!(rt.state.mac_index, 2);
     assert!(rt.state.mac[2].selected, "one click selects");
     click(&mut rt, "mac-row-2");
-    assert!(!rt.state.mac[2].selected, "a second click deselects");
+    assert!(
+        rt.state.mac[2].selected,
+        "a double-click doesn't undo itself"
+    );
+    wait(&mut rt, 1.0);
+    click(&mut rt, "mac-row-2");
+    assert!(!rt.state.mac[2].selected, "a later click deselects");
     click(&mut rt, "drive-row-1");
     assert_eq!((rt.state.focused, rt.state.drive_index), (Pane::Drive, 1));
     assert!(rt.state.drive_eps[1].selected);
@@ -781,12 +787,22 @@ fn drives_appearing_and_disappearing_are_noticed() {
     let (mut rt, b) = started();
     assert_eq!(rt.state.current_drive.as_ref().unwrap().id, "demo-walkman");
     b.unplug("demo-walkman");
-    for _ in 0..150 {
-        rt.frame(DT);
-    }
+    wait(&mut rt, 1.0);
+    assert!(
+        rt.state.current_drive.is_some(),
+        "one missed scan may just be a slow drive"
+    );
+    wait(&mut rt, 4.0);
     assert!(
         rt.state.current_drive.is_none(),
         "the current drive went away"
+    );
+    assert!(
+        rt.state
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.message == "WALKMAN was disconnected"),
+        "and says so"
     );
     assert!(rt.state.drive_eps.is_empty());
     assert_eq!(rt.state.drives.len(), 2);
@@ -966,12 +982,12 @@ fn every_menu_item_builds_and_tracks_what_it_can_do() {
     // `item` panics on a shortcut that doesn't parse.
     let _ = crate::menus::install(rune::App::new(crate::spec()));
     let (mut rt, _) = started();
-    let sync = 4;
-    let delete = 5;
-    let cancel = 9;
-    let hide_checked = 11;
+    let sync = 3;
+    let delete = 4;
+    let cancel = 8;
+    let hide_checked = 10;
     let on = crate::menus::states_for_test(&rt.state);
-    assert_eq!(crate::menus::items(&on).len(), 17, "14 items, 3 separators");
+    assert_eq!(crate::menus::items(&on).len(), 16, "13 items, 3 separators");
     assert!(!on[sync] && !on[delete] && !on[cancel] && !on[hide_checked]);
     space(&mut rt);
     click(&mut rt, "hide-synced");
@@ -1073,16 +1089,62 @@ fn error_toasts_stay_until_dismissed() {
 }
 
 #[test]
-fn the_quit_question_goes_away_when_the_sync_ends() {
+fn a_sync_that_ends_under_the_quit_question_quits_as_asked() {
     let (mut rt, _) = threaded(10);
     space(&mut rt);
     cmd_key(&mut rt, Key::Enter);
     assert!(rt.state.syncing());
     cmd(&mut rt, 'q');
     assert_eq!(rt.state.view, AppView::QuitConfirm);
-    until(&mut rt, "the sync to finish", |s| !s.syncing());
+    until(&mut rt, "the quit", |s| s.quit_requested);
     assert_eq!(rt.state.view, AppView::Normal);
-    assert!(!rt.state.quit_requested);
+    assert!(!rt.state.syncing());
+}
+
+#[test]
+fn quitting_during_a_delete_waits_for_it_and_a_second_quit_forces_it() {
+    let (mut rt, _) = started();
+    rt.state.deleting = true;
+    cmd(&mut rt, 'q');
+    assert!(!rt.state.quit_requested, "the delete finishes first");
+    assert!(rt.state.quit_when_idle);
+    assert!(
+        rt.state
+            .toast
+            .as_ref()
+            .is_some_and(|t| t.message.contains("when the delete finishes"))
+    );
+    cmd(&mut rt, 'q');
+    assert!(rt.state.quit_requested, "asked twice, it quits now");
+}
+
+#[test]
+fn command_period_closes_a_dialog_and_the_drive_menu_keeps_its_highlight() {
+    let (mut rt, _) = started();
+    click(&mut rt, "drive-row-0");
+    cmd_key(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.view, AppView::Confirm);
+    cmd(&mut rt, '.');
+    assert_eq!(rt.state.view, AppView::Normal, "⌘. is Escape here");
+    cmd(&mut rt, 'd');
+    assert_eq!(rt.state.view, AppView::DriveSelection);
+    key(&mut rt, Key::Down);
+    let highlighted = rt.state.drives[rt.state.drive_menu_index].id.clone();
+    // A scan answers while the menu is open.
+    let drives = rt.state.drives.clone();
+    let epoch = rt.state.scan_epoch;
+    logic::apply(
+        &mut rt.state,
+        Msg::DrivesScanned {
+            reason: ScanReason::Full,
+            epoch,
+            result: Ok(drives.into_iter().rev().collect()),
+        },
+    );
+    assert_eq!(
+        rt.state.drives[rt.state.drive_menu_index].id, highlighted,
+        "the highlight stays on the drive it was on"
+    );
 }
 
 #[test]

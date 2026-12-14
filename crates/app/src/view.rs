@@ -7,9 +7,9 @@ use castoff_core::format::{format_bytes, format_date, format_duration, format_sp
 use castoff_core::{Drive, Episode};
 use rune::tok::{Family, TextStyle};
 use rune::{
-    Align, Beat, Color, Cursor, Cx, Easing, El, IntoTextStr, LoopSpec, Mods, PointerPress,
-    PopupItem, PopupMenu, ScrollSpec, Sequence, Side, Spring, Transition, Tx, col, el, icon, row,
-    text, text_input,
+    Align, Beat, Color, Cx, Easing, El, IntoTextStr, LoopSpec, Mods, PointerPress, PopupItem,
+    PopupMenu, ScrollSpec, Sequence, Side, Spring, Transition, Tx, col, el, icon, row, text,
+    text_input,
 };
 
 use rune_kit::{ScrollBar, ScrollBarStyle};
@@ -87,6 +87,8 @@ fn button(
 ) -> El {
     let text_ = text_.into();
     let (fill, ink, border) = match kind {
+        // Disabled, the accent fill would still read as clickable: drawn as a plain button.
+        Kind::Primary if !enabled => (c.element, c.text_secondary, c.border.alpha(0.8)),
         Kind::Primary => (c.accent, c.background, Color::TRANSPARENT),
         Kind::Destructive => (c.element, c.error, c.border.alpha(0.8)),
         Kind::Secondary => (c.element, c.text, c.border.alpha(0.8)),
@@ -120,7 +122,6 @@ fn button(
                 Color::WHITE.alpha(0.08)
             })
             .press(Color::BLACK.alpha(0.14))
-            .cursor(Cursor::Pointer)
             .on_press(on_press);
     }
     b
@@ -152,11 +153,7 @@ fn icon_button(
         .opacity(if enabled { 1.0 } else { 0.4 })
         .child(icon(glyph, 16.0).color(c.text_secondary));
     if enabled {
-        b = b
-            .hover(c.hover_strong)
-            .press(c.press)
-            .cursor(Cursor::Pointer)
-            .on_press(on_press);
+        b = b.hover(c.hover_strong).press(c.press).on_press(on_press);
     }
     b
 }
@@ -177,7 +174,6 @@ fn checkbox(c: &Colors, key: &str, state: Check) -> El {
         .center()
         .fill(if on { c.accent } else { Color::TRANSPARENT })
         .border(1.5, if on { c.accent } else { c.text_dim.alpha(0.7) })
-        .cursor(Cursor::Pointer)
         .role("checkbox");
     let b = match state {
         Check::Mixed => b.checked_mixed(),
@@ -244,11 +240,7 @@ fn chip(
         b = b.child(label(text_.to_string(), ts(12.0, 550.0), ink));
     }
     if enabled {
-        b = b
-            .hover(c.hover_strong)
-            .press(c.press)
-            .cursor(Cursor::Pointer)
-            .on_press(on_press);
+        b = b.hover(c.hover_strong).press(c.press).on_press(on_press);
     }
     b
 }
@@ -325,7 +317,6 @@ fn toolbar(s: &State, c: &Colors, size: (f32, f32), inset: f32) -> El {
                         .center()
                         .gradient(c.status_app, c.accent)
                         .clip_rounded(7.0)
-                        .cursor(Cursor::Pointer)
                         .no_window_drag()
                         .on_press(|s: &mut State| s.sail(BoatMove::Wiggle))
                         .child(boat(s, c)),
@@ -337,7 +328,6 @@ fn toolbar(s: &State, c: &Colors, size: (f32, f32), inset: f32) -> El {
             col()
                 .key("debug-info")
                 .gap(1.0)
-                .cursor(Cursor::Pointer)
                 .on_press(|s: &mut State| keys::open_debug(s))
                 .child(label(
                     "DEBUG MODE",
@@ -542,7 +532,6 @@ fn search_field(s: &State, c: &Colors, width: f32) -> El {
                 .center()
                 .fill(c.text_dim.alpha(0.35))
                 .hover(c.text_dim.alpha(0.55))
-                .cursor(Cursor::Pointer)
                 .role("button")
                 .label("Clear search")
                 .on_press(|s: &mut State| keys::clear_search(s))
@@ -588,7 +577,6 @@ fn drive_button(s: &State, c: &Colors) -> El {
             .keyboard_focus_only()
             .hover(c.hover_strong)
             .press(c.press)
-            .cursor(Cursor::Pointer)
             .on_press(|s: &mut State| keys::open_drives(s));
     } else {
         b = b.disabled(true).opacity(0.6);
@@ -634,7 +622,6 @@ fn error_banner(s: &State, c: &Colors) -> El {
                 .radius(6.0)
                 .center()
                 .hover(c.error.alpha(0.15))
-                .cursor(Cursor::Pointer)
                 .role("button")
                 .label("Dismiss")
                 .focusable(true)
@@ -720,7 +707,11 @@ fn pane(s: &State, c: &Colors, p: Pane, compact: bool) -> El {
     };
     let can_select = !visible.is_empty();
     let mut all = checkbox(c, "select-all", all_state)
-        .label("Select all")
+        .label(if all_state == Check::On {
+            "Deselect all"
+        } else {
+            "Select all"
+        })
         .help(if all_state == Check::On {
             "Deselect all"
         } else {
@@ -781,7 +772,7 @@ fn pane(s: &State, c: &Colors, p: Pane, compact: bool) -> El {
                 "Select new",
                 compact.then_some(&icons::SELECT_NEW),
                 None,
-                has_drive && any_new,
+                has_drive && !s.loading_drive && any_new,
                 "Select every episode that isn't on the drive yet",
                 |s, _| keys::select_new(s),
             ))
@@ -1061,13 +1052,18 @@ fn library_error(c: &Colors, err: &str) -> El {
         ));
     }
     content = content.child(
-        label(err.to_string(), ts(11.5, 450.0), c.text_dim)
-            .key("library-error-detail")
-            .w_full()
-            .wrap()
-            .max_lines(4)
-            .align(Align::Center)
-            .selectable(true),
+        // The technical part only: the hint above already says what to do.
+        label(
+            err.split(" If macOS blocked access").next().unwrap_or(err),
+            ts(11.5, 450.0),
+            c.text_dim,
+        )
+        .key("library-error-detail")
+        .w_full()
+        .wrap()
+        .max_lines(4)
+        .align(Align::Center)
+        .selectable(true),
     );
     centered("mac-error", content)
 }
@@ -1111,7 +1107,12 @@ fn episode_row(
     let sel = ep.selected;
     let check = checkbox(c, "check", if sel { Check::On } else { Check::Off })
         .label(format!("Select {}", ep.title))
-        .on_press(move |s: &mut State| keys::click_row(s, p, i));
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            // The second click of a double-click would undo the first.
+            if tx.press_clicks() < 2 {
+                keys::click_row(s, p, i);
+            }
+        });
     let mut spoken = vec![
         ep.title.clone(),
         ep.show_name.clone(),
@@ -1171,12 +1172,13 @@ fn episode_row(
         )
         .hover(c.hover)
         .press(c.press)
-        .cursor(Cursor::Pointer)
         .role("option")
         .a11y_selected(sel)
         .label(spoken.join(", "))
         .on_press(move |s: &mut State, tx: &mut Tx| {
-            keys::click_row(s, p, i);
+            if tx.press_clicks() < 2 {
+                keys::click_row(s, p, i);
+            }
             tx.focus(list_key(p), false);
         })
         .on_press_with(Mods::SHIFT, move |s: &mut State, tx: &mut Tx| {
@@ -1437,7 +1439,12 @@ fn action_bar(s: &State, c: &Colors, width: f32) -> El {
                 plural(s.doomed.len(), "episode")
             )
         } else {
-            format!("Ejecting {drive}…")
+            let name = if s.ejecting {
+                s.eject_name.as_str()
+            } else {
+                drive
+            };
+            format!("Ejecting {name}…")
         };
         return bar.child(
             row()
@@ -1629,7 +1636,17 @@ fn sync_progress(s: &State, c: &Colors) -> El {
                         ),
                 ),
         )
-        .child(
+        .child(if s.stopping() {
+            button(
+                c,
+                "cancel-sync",
+                "Stopping…",
+                None,
+                Kind::Secondary,
+                false,
+                |_, _| {},
+            )
+        } else {
             button(
                 c,
                 "cancel-sync",
@@ -1640,8 +1657,8 @@ fn sync_progress(s: &State, c: &Colors) -> El {
                 |s, _| logic::cancel_sync(s),
             )
             .help("Stop copying; partial files are removed")
-            .help_keys(["⌘", "."]),
-        )
+            .help_keys(["⌘", "."])
+        })
 }
 
 fn toast(c: &Colors, t: &crate::state::Toast) -> El {
@@ -1697,9 +1714,10 @@ fn toast(c: &Colors, t: &crate::state::Toast) -> El {
             .radius(7.0)
             .center()
             .hover(c.hover_strong)
-            .cursor(Cursor::Pointer)
             .role("button")
             .label("Dismiss")
+            .focusable(true)
+            .keyboard_focus_only()
             .on_press(|s: &mut State| s.toast = None)
             .child(icon(&icons::CLOSE, 13.0).color(c.text_dim)),
     )
@@ -1798,7 +1816,6 @@ fn menu_row(c: &Colors, key: String, on: bool) -> El {
         })
         .hover(c.hover_strong)
         .press(c.press)
-        .cursor(Cursor::Pointer)
         .role("option")
         .checked(on)
 }
@@ -1916,7 +1933,6 @@ fn drive_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
             .radius(7.0)
             .center()
             .hover(c.hover_strong)
-            .cursor(Cursor::Pointer)
             .role("checkbox")
             .checked(fav)
             .label("Favourite")
@@ -1933,7 +1949,11 @@ fn drive_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
             });
         rows = rows.child(
             menu_row(c, format!("drive-item-{i}"), on)
-                .label(drive_info(d))
+                .label(if current {
+                    format!("{}, current drive", drive_info(d))
+                } else {
+                    drive_info(d)
+                })
                 .on_press(move |s: &mut State| keys::choose_drive(s, i))
                 .child(el().size(16.0, 16.0).center().child(if current {
                     icon(&icons::CHECK, 15.0).color(c.accent)
@@ -2001,7 +2021,11 @@ fn theme_menu(s: &State, c: &Colors, size: (f32, f32), dark: bool) -> El {
         rows = rows.child(
             menu_row(c, format!("theme-item-{i}"), on)
                 .min_h(34.0)
-                .label(name.to_string())
+                .label(if saved {
+                    format!("{name}, current theme")
+                } else {
+                    name.to_string()
+                })
                 .on_press(move |s: &mut State| keys::choose_theme(s, i))
                 .child(el().size(16.0, 16.0).center().child(
                     icon(&icons::CHECK, 14.0).color(if saved {
@@ -2366,7 +2390,6 @@ fn debug_log(s: &State, c: &Colors, size: (f32, f32)) -> El {
                     Color::TRANSPARENT
                 })
                 .hover(c.hover_strong)
-                .cursor(Cursor::Pointer)
                 .role("option")
                 .checked(on)
                 .help("Click to copy")

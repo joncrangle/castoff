@@ -295,6 +295,11 @@ pub struct State {
     pub syncing_ids: Vec<String>,
     /// An eject is running.
     pub ejecting: bool,
+    /// The drive the running eject is for (a toast can eject a drive that isn't current).
+    pub eject_name: String,
+    /// Drives missing from recent scans, and in how many in a row. A drive is gone only after
+    /// `MISSES_TO_GO` misses: a slow card can miss one probe and still be there.
+    pub drive_misses: Vec<(String, u32)>,
     /// The library version the list was loaded at; a newer one reloads it.
     pub library_version: Option<u64>,
     pub library_check_in_flight: bool,
@@ -374,6 +379,8 @@ impl State {
             toast_seq: 0,
             syncing_ids: Vec::new(),
             ejecting: false,
+            eject_name: String::new(),
+            drive_misses: Vec::new(),
             library_version: None,
             library_check_in_flight: false,
             booted: false,
@@ -428,6 +435,13 @@ impl State {
 
     pub fn syncing(&self) -> bool {
         self.sync_cancel.is_some()
+    }
+
+    /// The sync was cancelled and is cleaning up.
+    pub fn stopping(&self) -> bool {
+        self.sync_cancel
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     /// Anything that changes the drive is running: a sync, a delete or an eject (or one waiting

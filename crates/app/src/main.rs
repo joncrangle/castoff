@@ -273,6 +273,7 @@ const SCENES: &[Scene] = &[
     ("deleting", |s| {
         settle(s);
         select_some(s, Pane::Drive, &[1, 4]);
+        s.doomed = s.selected(Pane::Drive);
         s.deleting = true;
     }),
     ("narrow", |s| {

@@ -130,7 +130,11 @@ pub fn command(s: &mut State, c: &str, tx: &mut Tx) -> bool {
     let fresh = !tx.key_repeat() && tx.clock() - s.confirm_at >= CONFIRM_GRACE;
     match (s.view, c) {
         (_, "q") => quit(s, tx),
-        (_, ".") => logic::cancel_sync(s),
+        (AppView::Normal, ".") => logic::cancel_sync(s),
+        // ⌘. is Escape over a menu or dialog, as in any Mac app.
+        (_, ".") => {
+            act(s, "escape", tx);
+        }
         (AppView::Normal | AppView::ThemeSelection, ",") => open_themes(s),
         (AppView::Normal | AppView::Debug, "l") => toggle_debug(s),
         // Too soon after the dialog opened: swallowed, so it stays open.
@@ -176,18 +180,29 @@ pub fn list_key(pane: Pane) -> &'static str {
 
 /// ⌘Q. Quitting mid-sync asks first: a half-copied episode is cleaned up only by a cancel.
 pub fn quit(s: &mut State, tx: &mut Tx) {
-    if s.syncing() {
-        ask_quit(s, tx);
-    } else {
-        s.quit_requested = true;
+    if quit_request(s, tx) == QuitResponse::Quit {
         tx.quit();
     }
 }
 
 /// `App::on_quit_request`: the Dock's Quit, the app menu's, or closing the window.
 pub fn quit_request(s: &mut State, tx: &mut Tx) -> QuitResponse {
-    if s.syncing() {
+    if s.quit_when_idle {
+        // Asked again while waiting to quit (a stuck copy, a slow delete): quit now.
+        s.quit_requested = true;
+        QuitResponse::Quit
+    } else if s.syncing() {
         ask_quit(s, tx);
+        QuitResponse::Defer
+    } else if s.busy() {
+        // A delete or eject is short and can't be stopped partway: quit once it's done.
+        s.quit_when_idle = true;
+        let what = if s.deleting { "delete" } else { "eject" };
+        s.notify(
+            format!("Castoff will quit when the {what} finishes"),
+            Level::Info,
+            None,
+        );
         QuitResponse::Defer
     } else {
         s.quit_requested = true;
@@ -345,6 +360,7 @@ fn normal(s: &mut State, key: &str, tx: &mut Tx) -> bool {
         "delete" if pane == Pane::Drive => logic::ask_delete(s),
         // Clears the search; the picks stay (Deselect All, ⌘⇧A, lets them go).
         "escape" if !s.search.text.is_empty() => clear_search(s),
+        "escape" if s.toast.is_some() => s.toast = None,
         _ => return false,
     }
     true

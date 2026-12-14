@@ -18,6 +18,10 @@ use crate::theme::is_theme;
 
 /// How often the drive list (and the library's version) is re-read.
 pub const DRIVE_WATCH_SECS: f64 = 2.0;
+
+/// Scans in a row a drive must be missing from before it counts as unplugged: a slow card or
+/// player can miss one probe and still be there.
+const MISSES_TO_GO: u32 = 2;
 /// How long a toast stays up.
 pub const TOAST_SECS: f64 = 5.0;
 
@@ -276,6 +280,7 @@ pub fn eject_by_id(s: &mut State, drive_id: &str) {
 
 fn start_eject(s: &mut State, drive: Drive) {
     s.ejecting = true;
+    s.eject_name = drive.name.clone();
     s.log(format!("Ejecting {}", drive.name), Level::Info);
     s.jobs.spawn(&s.backend, move |b, emit| {
         emit.send(Msg::Ejected {
@@ -440,23 +445,30 @@ pub fn apply(s: &mut State, msg: Msg) {
             match result {
                 Ok(mut drives) => {
                     s.recovered(ErrorFrom::Scan);
-                    sort_favorites_first(s, &mut drives);
                     s.log(format!("Found {} drives", drives.len()), Level::Info);
-                    let gone = s
-                        .current_drive
-                        .as_ref()
-                        .filter(|c| !drives.iter().any(|d| d.id == c.id))
-                        .map(|c| c.id.clone());
+                    let highlighted = highlighted_drive(s);
+                    for d in &drives {
+                        seen(s, &d.id);
+                    }
+                    // The current drive missing once may just be slow: it stays until the
+                    // next look (soon) misses it too.
+                    let mut gone = None;
+                    if let Some(cur) = s.current_drive.clone()
+                        && !drives.iter().any(|d| d.id == cur.id)
+                    {
+                        if missed(s, &cur.id) >= MISSES_TO_GO {
+                            gone = Some(cur.id);
+                        } else {
+                            drives.push(cur);
+                            s.next_drive_watch = 0.0;
+                        }
+                    }
+                    sort_favorites_first(s, &mut drives);
                     s.drives = drives;
                     if let Some(id) = gone {
-                        s.log("The current drive is gone", Level::Info);
-                        drive_gone(s, &id);
+                        unplugged(s, &id);
                     }
-                    s.drive_menu_index = s
-                        .current_drive
-                        .as_ref()
-                        .and_then(|c| s.drives.iter().position(|d| d.id == c.id))
-                        .unwrap_or(0);
+                    keep_highlight(s, highlighted);
                     if reason == ScanReason::Boot && s.current_drive.is_none() {
                         let pick = s
                             .drives
@@ -644,8 +656,9 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
         .as_ref()
         .filter(|t| s.drives.iter().any(|d| d.id == t.id))
         .map(|t| ToastAction::Eject(t.id.clone()));
-    if s.view == AppView::QuitConfirm {
-        // Nothing left to stop.
+    // Nothing left to stop: quit as asked if it finished cleanly.
+    let asked_to_quit = s.view == AppView::QuitConfirm;
+    if asked_to_quit {
         s.view = AppView::Normal;
     }
     let mut partial = false;
@@ -660,12 +673,22 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
             }
             if let Some((file, err)) = failed.first() {
                 partial = true;
+                let unplugged = target
+                    .as_ref()
+                    .is_some_and(|t| !s.drives.iter().any(|d| d.id == t.id));
                 s.fail(
                     ErrorFrom::User,
-                    format!(
-                        "{} failed to copy ({file}: {err})",
-                        plural(failed.len(), "file")
-                    ),
+                    if unplugged {
+                        format!(
+                            "{name} was disconnected, so {} didn’t copy",
+                            plural(failed.len(), "file")
+                        )
+                    } else {
+                        format!(
+                            "{} failed to copy ({file}: {err})",
+                            plural(failed.len(), "file")
+                        )
+                    },
                 );
                 s.notify(
                     format!("Copied {copied} of {} to {name}", copied + failed.len()),
@@ -717,6 +740,9 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
         }
         s.mac_anchor = None;
     }
+    if asked_to_quit && finished && !partial {
+        s.quit_when_idle = true;
+    }
     // Even a cancelled or failed sync may have copied some files.
     if let Some(drive) = s.current_drive.clone() {
         load_drive(s, drive);
@@ -763,11 +789,19 @@ fn drive_gone(s: &mut State, drive_id: &str) {
 /// Drives that appeared or disappeared, from the difference between two scans; drives still
 /// there take their fresh free space.
 fn watch_answer(s: &mut State, now: Vec<Drive>) {
-    let gone: Vec<Drive> = s
+    let highlighted = highlighted_drive(s);
+    for d in &now {
+        seen(s, &d.id);
+    }
+    let missing: Vec<Drive> = s
         .drives
         .iter()
         .filter(|d| !now.iter().any(|n| n.id == d.id))
         .cloned()
+        .collect();
+    let gone: Vec<Drive> = missing
+        .into_iter()
+        .filter(|d| missed(s, &d.id) >= MISSES_TO_GO)
         .collect();
     let new: Vec<Drive> = now
         .iter()
@@ -781,11 +815,7 @@ fn watch_answer(s: &mut State, now: Vec<Drive>) {
     }
     refresh_current(s);
     for drive in gone {
-        s.log(
-            format!("Drive disappeared: {} ({})", drive.name, drive.id),
-            Level::Info,
-        );
-        drive_gone(s, &drive.id);
+        unplugged(s, &drive.id);
     }
     for drive in new {
         s.drives.push(drive.clone());
@@ -801,7 +831,72 @@ fn watch_answer(s: &mut State, now: Vec<Drive>) {
             select_drive(s, drive);
         }
     }
-    s.drive_menu_index = clamp(s.drive_menu_index, s.drives.len());
+    keep_highlight(s, highlighted);
+}
+
+/// The drive the drive menu highlights, while it's open.
+fn highlighted_drive(s: &State) -> Option<String> {
+    (s.view == AppView::DriveSelection)
+        .then(|| s.drives.get(s.drive_menu_index).map(|d| d.id.clone()))
+        .flatten()
+}
+
+/// Keeps the drive menu's highlight on the drive it was on (or the current drive) when the
+/// list changes under it.
+fn keep_highlight(s: &mut State, highlighted: Option<String>) {
+    let at = |id: &str| s.drives.iter().position(|d| d.id == id);
+    s.drive_menu_index = highlighted
+        .as_deref()
+        .and_then(at)
+        .or_else(|| s.current_drive.as_ref().and_then(|c| at(&c.id)))
+        .unwrap_or(0);
+}
+
+/// Counts one more scan that missed drive `id`; returns how many in a row have.
+fn missed(s: &mut State, id: &str) -> u32 {
+    match s.drive_misses.iter_mut().find(|(d, _)| d == id) {
+        Some((_, n)) => {
+            *n += 1;
+            *n
+        }
+        None => {
+            s.drive_misses.push((id.to_string(), 1));
+            1
+        }
+    }
+}
+
+fn seen(s: &mut State, id: &str) {
+    s.drive_misses.retain(|(d, _)| d != id);
+}
+
+/// A drive went away without an eject: says so when it was in use.
+fn unplugged(s: &mut State, id: &str) {
+    seen(s, id);
+    let Some(drive) = s.drives.iter().find(|d| d.id == id).cloned() else {
+        drive_gone(s, id);
+        return;
+    };
+    s.log(
+        format!("Drive disappeared: {} ({})", drive.name, drive.id),
+        Level::Info,
+    );
+    let syncing_to = s.sync_drive.as_ref().is_some_and(|d| d.id == id);
+    let current = s.current_drive.as_ref().is_some_and(|d| d.id == id);
+    if syncing_to {
+        s.notify(
+            format!("{} was disconnected during the sync", drive.name),
+            Level::Error,
+            None,
+        );
+    } else if current {
+        s.notify(
+            format!("{} was disconnected", drive.name),
+            Level::Warn,
+            None,
+        );
+    }
+    drive_gone(s, id);
 }
 
 /// Keeps each pane's cursor on a row that's on screen when the search or filter changes.
@@ -864,7 +959,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    if s.quit_when_idle && !s.syncing() {
+    if s.quit_when_idle && !s.busy() {
         s.quit_when_idle = false;
         s.quit_requested = true;
         tx.quit();
