@@ -7,16 +7,16 @@ edition = "2024"
 license = "GPL-3.0-only"
 
 [workspace.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "3a88408c53692c80773c8a86c712906de25b1796" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "3a88408c53692c80773c8a86c712906de25b1796", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "8a622dd0f31232eaab98c187d19cbc55798930a4" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "8a622dd0f31232eaab98c187d19cbc55798930a4", default-features = false }
 
 # Rune's own patches, from the same rev (see Rune's crates/rune/README.md, "Depending on Rune").
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "3a88408c53692c80773c8a86c712906de25b1796" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "3a88408c53692c80773c8a86c712906de25b1796" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "3a88408c53692c80773c8a86c712906de25b1796" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "3a88408c53692c80773c8a86c712906de25b1796" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "3a88408c53692c80773c8a86c712906de25b1796" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "8a622dd0f31232eaab98c187d19cbc55798930a4" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "8a622dd0f31232eaab98c187d19cbc55798930a4" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "8a622dd0f31232eaab98c187d19cbc55798930a4" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "8a622dd0f31232eaab98c187d19cbc55798930a4" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "8a622dd0f31232eaab98c187d19cbc55798930a4" }
 
 [profile.dev]
 debug = "line-tables-only"
