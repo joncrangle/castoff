@@ -388,7 +388,8 @@ pub const THEMES: &[(&str, Palette)] = &[
     ("Zenburn", ZENBURN),
 ];
 
-pub const DEFAULT_THEME: &str = "Catppuccin";
+/// What a new install shows: it follows the Mac's Light or Dark appearance.
+pub const DEFAULT_THEME: &str = "System";
 
 pub fn theme_index(name: &str) -> Option<usize> {
     THEMES.iter().position(|(n, _)| *n == name)
@@ -401,6 +402,26 @@ pub fn is_theme(name: &str) -> bool {
 /// Whether a theme has a light background ("System" counts as neither: it follows the Mac).
 pub fn is_light(p: &Palette) -> bool {
     c(p.bg_base).luminance() > 0.5
+}
+
+/// A status colour darkened (or lightened) just far enough to read at 4.5:1 on the window, the
+/// surface, and a pill of itself tinted over the surface.
+fn status(color: Color, surface: Color, bg: Color) -> Color {
+    let ok = |c: Color| {
+        [surface, bg, surface.mix(c, 0.12)]
+            .iter()
+            .all(|&g| contrast(c, g) >= 4.5)
+    };
+    let extreme = if bg.luminance() > 0.5 {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    };
+    // Toward black or white, not the text colour: that keeps the hue (a blue stays blue).
+    (0..=40)
+        .map(|i| color.mix(extreme, i as f32 / 40.0))
+        .find(|&c| ok(c))
+        .unwrap_or(extreme)
 }
 
 /// WCAG's contrast ratio between two opaque colours.
@@ -487,11 +508,13 @@ impl Colors {
             element,
             text: fg,
             text_secondary: at_least(c(p.fg_sub), fg, &grounds, 4.5),
-            text_dim: at_least(c(p.fg_dim), fg, &grounds, 3.0),
-            error: c(p.stat_error),
-            warning: c(p.stat_warn),
-            success: c(p.stat_success),
-            accent: c(p.item_focus),
+            text_dim: at_least(c(p.fg_dim), fg, &grounds, 4.5),
+            // Status colours are text too ("On drive", counts, errors): readable on the surface and
+            // on their own tinted pills.
+            error: status(c(p.stat_error), surface, bg),
+            warning: status(c(p.stat_warn), surface, bg),
+            success: status(c(p.stat_success), surface, bg),
+            accent: status(c(p.item_focus), surface, bg),
             border_focused: c(p.border_focus),
             border: at_least(c(p.border_base), fg, &grounds, 1.35),
             marker_selected: c(p.item_marker),
@@ -551,7 +574,17 @@ mod tests {
             for (name, _) in THEMES {
                 let k = Colors::of(name, dark);
                 for ground in [k.background, k.surface] {
-                    assert!(contrast(k.text_dim, ground) >= 3.0, "{name}: dim text");
+                    assert!(contrast(k.text_dim, ground) >= 4.5, "{name}: dim text");
+                    for (what, ink) in [
+                        ("success", k.success),
+                        ("warning", k.warning),
+                        ("error", k.error),
+                        ("accent", k.accent),
+                    ] {
+                        assert!(contrast(ink, ground) >= 4.5, "{name}: {what}");
+                        let pill = k.surface.mix(ink, 0.1);
+                        assert!(contrast(ink, pill) >= 4.5, "{name}: {what} on its pill");
+                    }
                     assert!(
                         contrast(k.text_secondary, ground) >= 4.5,
                         "{name}: secondary"

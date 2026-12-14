@@ -44,7 +44,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            theme: "Catppuccin".into(),
+            theme: "System".into(),
             favorite_drives: Vec::new(),
         }
     }

@@ -140,8 +140,20 @@ pub fn command(s: &mut State, c: &str, tx: &mut Tx) -> bool {
         (AppView::Normal, "down") => nav(s, isize::MAX / 2),
         _ => return false,
     }
-    reveal(s, tx);
+    // Only a cursor move scrolls; a command leaves the list where the user scrolled it.
+    if matches!(c, "up" | "down") || s.view != AppView::Normal {
+        reveal(s, tx);
+    }
     true
+}
+
+/// The list element of `pane`, which takes keyboard focus (Tab) and names its cursor row to
+/// VoiceOver.
+pub fn list_key(pane: Pane) -> &'static str {
+    match pane {
+        Pane::Mac => "mac-rows",
+        Pane::Drive => "drive-rows",
+    }
 }
 
 /// ⌘Q. Quitting mid-sync asks first: a half-copied episode is cleaned up only by a cancel.
@@ -258,17 +270,28 @@ fn nav(s: &mut State, delta: isize) {
     move_cursor(s, delta);
 }
 
-/// Shift+↑/↓: moves the cursor and selects every row it passes.
+/// Shift+↑/↓: grows or shrinks the range from the anchor to the cursor, as AppKit lists do.
 fn extend_selection(s: &mut State, delta: isize) {
     let pane = s.focused;
     let from = s.index(pane);
     let anchor = s.anchor_mut(pane).unwrap_or(from);
-    if let Some(e) = s.list_mut(pane).get_mut(from) {
-        e.selected = true;
-    }
     move_cursor(s, delta);
+    let to = s.index(pane);
     *s.anchor_mut(pane) = Some(anchor);
-    select_range(s, pane, anchor, s.index(pane));
+    let visible = s.visible(pane);
+    let at = |i: usize| visible.iter().position(|&v| v == i);
+    if let (Some(a), Some(f), Some(t)) = (at(anchor), at(from), at(to)) {
+        // Rows the range covered before and doesn't now are let go.
+        let (old_lo, old_hi) = (a.min(f), a.max(f));
+        let (new_lo, new_hi) = (a.min(t), a.max(t));
+        let list = s.list_mut(pane);
+        for p in old_lo..=old_hi {
+            if p < new_lo || p > new_hi {
+                list[visible[p]].selected = false;
+            }
+        }
+    }
+    select_range(s, pane, anchor, to);
 }
 
 pub fn refresh(s: &mut State, tx: &mut Tx) {
@@ -279,14 +302,7 @@ pub fn refresh(s: &mut State, tx: &mut Tx) {
     }
 }
 
-fn other(pane: Pane) -> Pane {
-    match pane {
-        Pane::Mac => Pane::Drive,
-        Pane::Drive => Pane::Mac,
-    }
-}
-
-fn normal(s: &mut State, key: &str, _tx: &mut Tx) -> bool {
+fn normal(s: &mut State, key: &str, tx: &mut Tx) -> bool {
     let pane = s.focused;
     let page = s.page_rows.max(1) as isize;
     match key {
@@ -297,9 +313,8 @@ fn normal(s: &mut State, key: &str, _tx: &mut Tx) -> bool {
         "pagedown" => nav(s, page),
         "home" => nav(s, isize::MIN / 2),
         "end" => nav(s, isize::MAX / 2),
-        "left" => focus_pane(s, Pane::Mac),
-        "right" => focus_pane(s, Pane::Drive),
-        "tab" => focus_pane(s, other(pane)),
+        "left" => focus_pane(s, Pane::Mac, tx),
+        "right" => focus_pane(s, Pane::Drive, tx),
         "space" => {
             s.keyboard_nav = true;
             toggle_selection(s, pane, s.index(pane));
@@ -320,9 +335,10 @@ fn normal(s: &mut State, key: &str, _tx: &mut Tx) -> bool {
     true
 }
 
-fn focus_pane(s: &mut State, pane: Pane) {
+fn focus_pane(s: &mut State, pane: Pane, tx: &mut Tx) {
     s.focused = pane;
     s.keyboard_nav = true;
+    tx.focus(list_key(pane), true);
 }
 
 pub fn clear_search(s: &mut State) {
@@ -330,7 +346,7 @@ pub fn clear_search(s: &mut State) {
 }
 
 /// Keys typed in the search field that belong to the lists: arrows move the cursor, Escape
-/// clears the field (then leaves it), Return and Tab leave it for the list.
+/// clears the field (then leaves it), Return leaves it for the list; Tab moves on as usual.
 pub fn search_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
         return false;
@@ -348,9 +364,9 @@ pub fn search_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Down => nav(s, 1),
         Key::PageUp => nav(s, -page),
         Key::PageDown => nav(s, page),
-        Key::Enter | Key::Tab => {
+        Key::Enter => {
             s.keyboard_nav = true;
-            tx.blur();
+            tx.focus(list_key(s.focused), true);
         }
         _ => return false,
     }
@@ -492,16 +508,12 @@ pub fn shift_click_row(s: &mut State, pane: Pane, i: usize) {
     *s.anchor_mut(pane) = Some(anchor);
 }
 
-/// A right-click on a row that isn't selected selects only it, as Finder does, so the menu acts
-/// on what it was opened on.
+/// A right-click moves the cursor to the row; the checked rows stay as they are (in a checklist
+/// they are the user's work, and the menu names which it acts on).
 pub fn context_row(s: &mut State, pane: Pane, i: usize) {
     s.keyboard_nav = false;
     s.focused = pane;
     s.set_index(pane, i);
-    if s.list(pane).get(i).is_some_and(|e| !e.selected) {
-        clear_selection(s, pane);
-        toggle_selection(s, pane, i);
-    }
 }
 
 /// Selects every episode of `show` on screen.
@@ -539,14 +551,6 @@ pub fn choose_theme(s: &mut State, i: usize) {
     let name = THEMES[i].0;
     logic::save_theme(s, name);
     s.view = AppView::Normal;
-}
-
-/// The pointer resting on a theme previews it, as the keyboard does.
-pub fn preview_theme(s: &mut State, i: usize) {
-    if s.view == AppView::ThemeSelection && s.theme_menu_index != i {
-        s.theme_menu_index = i;
-        s.theme = THEMES[i].0.to_string();
-    }
 }
 
 pub fn choose_drive(s: &mut State, i: usize) {

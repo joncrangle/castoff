@@ -427,7 +427,8 @@ fn is_podcasts_root(dir: &Path) -> bool {
 }
 
 /// Deletes these drive-side files, then removes any parent folders left empty (after clearing
-/// their system hidden files). Per-file failures are ignored.
+/// their system hidden files). A file that can't be removed (a locked card, a read-only volume)
+/// is reported in the error, after every other deletion has been made.
 ///
 /// This refuses paths that aren't audio files inside a folder named "Podcasts", so
 /// a caller handing over Mac-side episodes by mistake can't delete the Podcasts library; those are
@@ -435,6 +436,7 @@ fn is_podcasts_root(dir: &Path) -> bool {
 pub fn delete_files(episodes: &[Episode]) -> Result<(), String> {
     let mut parents: Vec<PathBuf> = Vec::new();
     let mut refused: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
 
     for ep in episodes {
         let path = &ep.file_path;
@@ -449,8 +451,12 @@ pub fn delete_files(episodes: &[Episode]) -> Result<(), String> {
         let is_file = fs::symlink_metadata(path)
             .map(|m| !m.is_dir())
             .unwrap_or(false);
-        if is_file {
-            let _ = fs::remove_file(path);
+        if is_file && let Err(e) = fs::remove_file(path) {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            failed.push(format!("{name}: {e}"));
         }
         if let Some(parent) = path.parent()
             && !parents.iter().any(|p| p == parent)
@@ -465,6 +471,14 @@ pub fn delete_files(episodes: &[Episode]) -> Result<(), String> {
         }
     }
 
+    if !failed.is_empty() {
+        return Err(format!(
+            "Could not delete {} of {} file(s): {}",
+            failed.len(),
+            episodes.len(),
+            failed.join("; ")
+        ));
+    }
     if refused.is_empty() {
         Ok(())
     } else {
@@ -1322,6 +1336,24 @@ mod tests {
         delete_files(&[drive_episode(&ghost), drive_episode(&real)]).unwrap();
         assert!(files_under(drive.path()).is_empty());
         assert!(root.exists(), "the Podcasts folder itself stays");
+    }
+
+    #[test]
+    fn delete_reports_files_it_could_not_remove() {
+        use std::os::unix::fs::PermissionsExt;
+        let drive = TempDir::new().unwrap();
+        let root = drive.path().join("Podcasts");
+        let locked = root.join("Locked/2024-01-01 - stuck.mp3");
+        let free = root.join("Free/2024-01-01 - gone.mp3");
+        write(&locked, b"x");
+        write(&free, b"x");
+        let dir = root.join("Locked");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let err = delete_files(&[drive_episode(&locked), drive_episode(&free)]).unwrap_err();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(err.starts_with("Could not delete 1 of 2"), "{err}");
+        assert!(err.contains("stuck.mp3"), "{err}");
+        assert!(locked.exists() && !free.exists(), "the rest still went");
     }
 
     #[test]

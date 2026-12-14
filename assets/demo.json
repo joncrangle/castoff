@@ -1,22 +1,19 @@
 {"events": [
-  {"t": 1.0, "type": "tap", "key": "drive-button"},
-  {"t": 2.4, "type": "key", "name": "Escape"},
+  {"t": 1.8, "type": "tap", "key": "mac-row-0"},
+  {"t": 2.4, "type": "tap", "key": "mac-row-2"},
+  {"t": 3.4, "type": "tap", "key": "sync-button"},
+  {"t": 3.9, "type": "move", "x": 550, "y": 420},
 
-  {"t": 3.0, "type": "tap", "key": "search-field"},
-  {"t": 3.3, "type": "type", "text": "signal", "every": 0.09},
-  {"t": 4.8, "type": "tap", "key": "select-new"},
-  {"t": 6.0, "type": "tap", "key": "sync-button"},
+  {"t": 8.6, "type": "tap", "key": "search-field"},
+  {"t": 8.9, "type": "type", "text": "signal", "every": 0.11},
+  {"t": 10.6, "type": "tap", "key": "hide-synced"},
+  {"t": 12.0, "type": "tap", "key": "hide-synced"},
+  {"t": 12.6, "type": "tap", "key": "search-clear"},
+  {"t": 13.0, "type": "move", "x": 550, "y": 420},
 
-  {"t": 10.2, "type": "tap", "key": "search-clear"},
-  {"t": 11.0, "type": "tap", "key": "drive-row-1"},
-  {"t": 11.5, "type": "tap", "key": "drive-row-3"},
-  {"t": 12.3, "type": "tap", "key": "delete-button"},
-  {"t": 13.6, "type": "tap", "key": "yes"},
-
-  {"t": 15.0, "type": "tap", "key": "theme-button"},
-  {"t": 15.7, "type": "key", "name": "Down"},
-  {"t": 16.3, "type": "key", "name": "Down"},
-  {"t": 16.9, "type": "key", "name": "Down"},
-  {"t": 17.8, "type": "key", "name": "Escape"},
-  {"t": 19.0, "type": "mark", "name": "end"}
+  {"t": 13.6, "type": "tap", "key": "theme-button"},
+  {"t": 14.4, "type": "key", "name": "Up"},
+  {"t": 15.0, "type": "key", "name": "Up"},
+  {"t": 16.6, "type": "key", "name": "Escape"},
+  {"t": 18.0, "type": "mark", "name": "end"}
 ]}

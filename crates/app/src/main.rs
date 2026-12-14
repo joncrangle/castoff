@@ -70,8 +70,10 @@ pub fn settle(s: &mut State) {
             logic::apply(s, m);
         }
     }
-    // Scene snapshots are taken at once; the periodic drive check would change nothing.
+    // Scene snapshots are taken at once; the periodic drive check would change nothing, and the
+    // logo's launch would be caught mid-sail.
     s.watch_drives = false;
+    s.boat = (state::BoatMove::Rest, 0);
 }
 
 fn with_backend(s: &mut State, b: DemoBackend) {
@@ -154,6 +156,7 @@ const SCENES: &[Scene] = &[
         s.loading_mac = true;
         s.loading_drive = true;
         s.scanning = true;
+        s.boat = (state::BoatMove::Rest, 0);
     }),
     ("no-drive", |s| {
         let b = DemoBackend::instant();
@@ -237,7 +240,7 @@ const SCENES: &[Scene] = &[
         s.notify(
             "Copied 3 episodes to WALKMAN",
             Level::Success,
-            Some(ToastAction::Eject),
+            Some(ToastAction::Eject("demo-walkman".into())),
         );
     }),
     ("quit-confirm", |s| {
@@ -254,6 +257,23 @@ const SCENES: &[Scene] = &[
             speed: 38_200_000.0,
         };
         s.view = AppView::QuitConfirm;
+    }),
+    ("library-error", |s| {
+        settle(s);
+        s.mac.clear();
+        for e in s.drive_eps.iter_mut() {
+            e.selected = false;
+        }
+        s.mac_error = Some(
+            "Could not read the Podcasts library at ~/Library/Group Containers/243LU875E5.groups.com.apple.podcasts/Documents/MTLibrary.sqlite: unable to open database file. \
+             If macOS blocked access, give this app Full Disk Access in System Settings > Privacy & Security."
+                .into(),
+        );
+    }),
+    ("deleting", |s| {
+        settle(s);
+        select_some(s, Pane::Drive, &[1, 4]);
+        s.deleting = true;
     }),
     ("narrow", |s| {
         settle(s);

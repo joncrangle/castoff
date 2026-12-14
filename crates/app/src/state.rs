@@ -27,6 +27,20 @@ pub enum AppView {
     QuitConfirm,
 }
 
+/// What the sailboat in the toolbar's logo is doing. Each move plays once; the counter beside it
+/// in `State::boat` gives every play its own key, so the same move can play again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoatMove {
+    /// At anchor: no move (still snapshots).
+    Rest,
+    /// Sails into the badge at launch.
+    Launch,
+    /// Sails off one side and back in from the other: a sync finished, or a drive cast off.
+    Voyage,
+    /// A little rock, for a click on the logo.
+    Wiggle,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
     Mac,
@@ -62,10 +76,10 @@ pub struct Toast {
     pub action: Option<ToastAction>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToastAction {
-    /// Offered after a sync: eject the drive that was synced to.
-    Eject,
+    /// Offered after a sync: eject the drive that was synced to (by id).
+    Eject(String),
 }
 
 /// What a background job hands back to the UI thread.
@@ -80,6 +94,9 @@ pub enum Msg {
     },
     DrivesScanned {
         reason: ScanReason,
+        /// `State::scan_epoch` when the scan started: an older one may list a drive that has
+        /// been ejected since, and is dropped.
+        epoch: u64,
         result: Result<Vec<Drive>, String>,
     },
     DriveLoaded {
@@ -238,6 +255,17 @@ pub struct State {
     pub quiet_reload: bool,
     /// Drive episodes in the pending delete that aren't in the library, so are gone for good.
     pub delete_orphans: usize,
+    /// Why the library can't be read (the pane says so in place of the list).
+    pub mac_error: Option<String>,
+    /// Bumped by an eject: drive scans started before it are out of date.
+    pub scan_epoch: u64,
+    /// The pointer is over the toast, which holds it up.
+    pub toast_hover: bool,
+    /// After a sync with failures: deselect these once the drive's list shows them copied.
+    pub pending_deselect: Vec<String>,
+    /// The logo's sailboat: its latest move and how many moves have played. While a sync runs
+    /// it bobs along instead.
+    pub boat: (BoatMove, u64),
     /// Library list: hide episodes that are already on the drive.
     pub hide_synced: bool,
     /// Where a shift-click range starts, per pane (an index into the full list).
@@ -313,6 +341,11 @@ impl State {
             mac_load_failed: false,
             quiet_reload: false,
             delete_orphans: 0,
+            mac_error: None,
+            scan_epoch: 0,
+            toast_hover: false,
+            pending_deselect: Vec::new(),
+            boat: (BoatMove::Launch, 0),
             hide_synced: false,
             mac_anchor: None,
             drive_anchor: None,
@@ -365,6 +398,11 @@ impl State {
             until: None,
             action,
         });
+    }
+
+    /// Plays a sailboat move in the logo.
+    pub fn sail(&mut self, m: BoatMove) {
+        self.boat = (m, self.boat.1 + 1);
     }
 
     pub fn syncing(&self) -> bool {

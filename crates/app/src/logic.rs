@@ -11,7 +11,7 @@ use castoff_core::format::format_bytes;
 use castoff_core::{Drive, Episode, SyncOutcome, TransferProgress, mark_on_drive};
 use rune::Tx;
 
-use crate::state::{AppView, Level, Msg, Pane, ScanReason, State, ToastAction};
+use crate::state::{AppView, BoatMove, Level, Msg, Pane, ScanReason, State, ToastAction};
 use crate::theme::is_theme;
 
 /// How often the drive list (and the library's version) is re-read.
@@ -38,6 +38,7 @@ pub fn boot(s: &mut State) {
     s.scanning = true;
     s.mac_generation += 1;
     let generation = s.mac_generation;
+    let epoch = s.scan_epoch;
     s.jobs.spawn(&s.backend, move |b, emit| {
         emit.send(Msg::Settings(b.load_settings()));
         let version = b.library_version();
@@ -48,6 +49,7 @@ pub fn boot(s: &mut State) {
         });
         emit.send(Msg::DrivesScanned {
             reason: ScanReason::Boot,
+            epoch,
             result: b.scan_drives(),
         });
     });
@@ -56,9 +58,11 @@ pub fn boot(s: &mut State) {
 /// The drive menu's scan.
 pub fn scan_for_drives(s: &mut State) {
     s.scanning = true;
-    s.jobs.spawn(&s.backend, |b, emit| {
+    let epoch = s.scan_epoch;
+    s.jobs.spawn(&s.backend, move |b, emit| {
         emit.send(Msg::DrivesScanned {
             reason: ScanReason::Full,
+            epoch,
             result: b.scan_drives(),
         });
     });
@@ -240,6 +244,21 @@ pub fn eject(s: &mut State) {
         return;
     }
     s.eject_pending = false;
+    start_eject(s, drive);
+}
+
+/// Ejects the drive with id `drive_id` (the one a toast names), current or not.
+pub fn eject_by_id(s: &mut State, drive_id: &str) {
+    if s.current_drive.as_ref().is_some_and(|d| d.id == drive_id) {
+        eject(s);
+    } else if let Some(drive) = s.drives.iter().find(|d| d.id == drive_id).cloned()
+        && !s.busy()
+    {
+        start_eject(s, drive);
+    }
+}
+
+fn start_eject(s: &mut State, drive: Drive) {
     s.ejecting = true;
     s.log(format!("Ejecting {}", drive.name), Level::Info);
     s.jobs.spawn(&s.backend, move |b, emit| {
@@ -363,10 +382,8 @@ pub fn apply(s: &mut State, msg: Msg) {
             s.library_version = version;
             match result {
                 Ok(episodes) => {
-                    if s.mac_load_failed {
-                        s.mac_load_failed = false;
-                        s.error.clear();
-                    }
+                    s.mac_load_failed = false;
+                    s.mac_error = None;
                     let same = episodes.len() == s.mac.len()
                         && episodes.iter().zip(&s.mac).all(|(a, b)| a.id == b.id);
                     if !(quiet && same) {
@@ -379,20 +396,30 @@ pub fn apply(s: &mut State, msg: Msg) {
                     remark(s);
                 }
                 Err(e) => {
-                    // The next check retries, whatever the version says.
+                    // The next check retries, whatever the version says. With no list to
+                    // show, the pane explains; over a list, the banner does, once per problem.
                     s.mac_load_failed = true;
-                    if s.error != e {
+                    if s.mac_error.as_ref() != Some(&e) {
                         s.log(e.clone(), Level::Error);
+                        if !s.mac.is_empty() {
+                            s.error = e.clone();
+                        }
                     }
-                    s.error = e;
+                    s.mac_error = Some(e);
                 }
             }
         }
         Msg::DrivesScanned {
             reason: reason @ (ScanReason::Boot | ScanReason::Full),
+            epoch,
             result,
         } => {
             s.scanning = false;
+            if epoch != s.scan_epoch {
+                // Started before an eject: look again.
+                scan_for_drives(s);
+                return;
+            }
             match result {
                 Ok(mut drives) => {
                     sort_favorites_first(s, &mut drives);
@@ -440,9 +467,13 @@ pub fn apply(s: &mut State, msg: Msg) {
         }
         Msg::DrivesScanned {
             reason: ScanReason::Watch,
+            epoch,
             result,
         } => {
             s.watch_in_flight = false;
+            if epoch != s.scan_epoch {
+                return;
+            }
             match result {
                 Ok(now) => watch_answer(s, now),
                 Err(e) => s.log(format!("Drive listener error: {e}"), Level::Error),
@@ -467,6 +498,12 @@ pub fn apply(s: &mut State, msg: Msg) {
                     );
                     replace_list(s, Pane::Drive, episodes);
                     remark(s);
+                    let ids = std::mem::take(&mut s.pending_deselect);
+                    for e in s.mac.iter_mut() {
+                        if e.on_drive && ids.contains(&e.id) {
+                            e.selected = false;
+                        }
+                    }
                 }
                 Err(e) => {
                     s.error = e.clone();
@@ -491,6 +528,7 @@ pub fn apply(s: &mut State, msg: Msg) {
             result,
         } => {
             s.deleting = false;
+            let ok = result.is_ok();
             match result {
                 Ok(()) => {
                     s.log(format!("Deleted {}", plural(count, "file")), Level::Info);
@@ -509,10 +547,13 @@ pub fn apply(s: &mut State, msg: Msg) {
                     s.log(e, Level::Error);
                 }
             }
-            for e in s.drive_eps.iter_mut() {
-                e.selected = false;
+            // After a failure, what's still there stays picked to try again.
+            if ok {
+                for e in s.drive_eps.iter_mut() {
+                    e.selected = false;
+                }
+                s.drive_anchor = None;
             }
-            s.drive_anchor = None;
             match s.current_drive.clone() {
                 Some(drive) => load_drive(s, drive),
                 None => s.loading_drive = false,
@@ -527,6 +568,8 @@ pub fn apply(s: &mut State, msg: Msg) {
             s.ejecting = false;
             match result {
                 Ok(()) => {
+                    s.scan_epoch += 1;
+                    s.sail(BoatMove::Voyage);
                     s.log(format!("Ejected {name}"), Level::Info);
                     s.notify(
                         format!("{name} was ejected. It's safe to unplug."),
@@ -565,9 +608,13 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
     // Eject is offered only while the drive synced to is still the current one.
     let eject = target
         .as_ref()
-        .zip(s.current_drive.as_ref())
-        .is_some_and(|(t, c)| t.id == c.id)
-        .then_some(ToastAction::Eject);
+        .filter(|t| s.drives.iter().any(|d| d.id == t.id))
+        .map(|t| ToastAction::Eject(t.id.clone()));
+    if s.view == AppView::QuitConfirm {
+        // Nothing left to stop.
+        s.view = AppView::Normal;
+    }
+    let mut partial = false;
     let finished = match result {
         Ok(SyncOutcome::Complete { copied, failed }) => {
             s.log(
@@ -578,6 +625,7 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
                 s.log(format!("{file}: {err}"), Level::Error);
             }
             if let Some((file, err)) = failed.first() {
+                partial = true;
                 s.error = format!(
                     "{} failed to copy ({file}: {err})",
                     plural(failed.len(), "file")
@@ -588,6 +636,9 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
                     None,
                 );
             } else {
+                if copied > 0 {
+                    s.sail(BoatMove::Voyage);
+                }
                 s.notify(
                     format!("Copied {} to {name}", plural(copied, "episode")),
                     Level::Success,
@@ -616,7 +667,11 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
             false
         }
     };
-    if finished {
+    if finished && partial {
+        // Deselect only what made it, once the drive's list shows it; the rest stay picked to
+        // try again.
+        s.pending_deselect = ids.into_iter().collect();
+    } else if finished {
         // Only what was synced: anything picked while it ran stays picked.
         for e in s.mac.iter_mut() {
             if ids.contains(&e.id) {
@@ -644,6 +699,11 @@ fn refresh_current(s: &mut State) {
 
 fn drive_gone(s: &mut State, drive_id: &str) {
     s.drives.retain(|d| d.id != drive_id);
+    if let Some(t) = s.toast.as_mut()
+        && t.action == Some(ToastAction::Eject(drive_id.to_string()))
+    {
+        t.action = None;
+    }
     if s.current_drive.as_ref().is_some_and(|d| d.id == drive_id) {
         s.current_drive = None;
         s.drive_eps.clear();
@@ -718,12 +778,12 @@ fn fit_cursors(s: &mut State, tx: &mut Tx) -> bool {
             && let Some(&first) = visible.first()
         {
             s.set_index(pane, first);
+            tx.scroll_into_view(crate::keys::row_key(pane, first));
         }
         let anchor = *s.anchor_mut(pane);
         if anchor.is_some_and(|a| !visible.contains(&a)) {
             *s.anchor_mut(pane) = None;
         }
-        tx.scroll_into_view(crate::keys::row_key(pane, s.index(pane)));
     }
     true
 }
@@ -772,7 +832,15 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= fit_cursors(s, tx);
     if let Some(t) = &mut s.toast {
+        if s.toast_hover
+            && let Some(until) = t.until
+        {
+            // Held up while the pointer is on it, and for a moment after.
+            t.until = Some(until.max(clock + 1.5));
+        }
         match t.until {
+            // Errors stay until dismissed or replaced.
+            None if t.level == Level::Error => {}
             None => {
                 t.until = Some(clock + TOAST_SECS);
                 tx.wake_after(Duration::from_secs_f64(TOAST_SECS));
@@ -795,9 +863,11 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             s.next_drive_watch = clock + DRIVE_WATCH_SECS;
             let check_library = !s.library_check_in_flight && !s.loading_mac && !s.syncing();
             s.library_check_in_flight |= check_library;
+            let epoch = s.scan_epoch;
             s.jobs.spawn(&s.backend, move |b, emit| {
                 emit.send(Msg::DrivesScanned {
                     reason: ScanReason::Watch,
+                    epoch,
                     result: b.scan_drives(),
                 });
                 if check_library {

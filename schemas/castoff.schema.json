@@ -27,7 +27,7 @@
 				"Zenburn"
 			],
 			"description": "The color theme to use",
-			"default": "Catppuccin"
+			"default": "System"
 		},
 		"favoriteDrives": {
 			"type": "array",

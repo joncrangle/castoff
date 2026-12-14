@@ -16,7 +16,7 @@ A native macOS app that copies your downloaded Apple Podcasts episodes to an ext
 - 💾 **Drive detection**: notices drives as they are plugged in, and selects your favourite automatically.
 - 📥 **Stays current**: new downloads in Apple Podcasts show up without a refresh, and your selection survives reloads.
 - 🏷️ **Device-friendly files**: ID3 tags on MP3s and file names that are safe on FAT32/exFAT.
-- 🎨 **14 themes**, a full menu bar, and keyboard shortcuts for everything.
+- 🎨 **16 themes**, light and dark, with **System** following your Mac's appearance; a full menu bar and keyboard shortcuts for everything.
 
 ## Using Castoff
 
@@ -35,7 +35,7 @@ Click an episode to select it, and shift-click to select a range. Right-click a 
 | Cancel sync | `⌘.` |
 | Theme / activity log | `⌘,` / `⌘L` |
 
-Themes include light and dark palettes; **System** follows your Mac's appearance. Castoff notices new downloads and drives being plugged in on its own, and asks before quitting mid-sync.
+Castoff notices new downloads and drives being plugged in on its own, and asks before quitting mid-sync. If it can't read the Podcasts library, the library list says why and opens the Full Disk Access setting for you.
 
 ## Installation
 

@@ -260,7 +260,11 @@ impl DemoBackend {
         files.insert(drives[2].id.clone(), Vec::new());
         DemoBackend {
             data: Mutex::new(Data {
-                settings: Settings::default(),
+                // The screenshots and the GIF show Catppuccin; a real install starts on System.
+                settings: Settings {
+                    theme: "Catppuccin".into(),
+                    ..Settings::default()
+                },
                 mac,
                 drives,
                 files,

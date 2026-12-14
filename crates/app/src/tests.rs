@@ -11,7 +11,7 @@ use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, Runtime, TextEdit};
 use crate::demo::{DemoBackend, Timing};
 use crate::keys;
 use crate::logic;
-use crate::state::{AppView, Level, Pane, State, ToastAction};
+use crate::state::{AppView, Level, Msg, Pane, ScanReason, State, ToastAction};
 use crate::view::view;
 
 const DT: f64 = 1.0 / 60.0;
@@ -146,10 +146,8 @@ fn arrows_move_the_cursor_and_switch_panes() {
     );
     key(&mut rt, Key::Left);
     assert_eq!(rt.state.focused, Pane::Mac);
-    key(&mut rt, Key::Tab);
-    assert_eq!(rt.state.focused, Pane::Drive);
-    key(&mut rt, Key::Tab);
-    assert_eq!(rt.state.focused, Pane::Mac);
+    // The arrows hand keyboard focus to the list, which names its cursor row.
+    assert!(rt.find("mac-rows").is_some());
     cmd_key(&mut rt, Key::Down);
     assert_eq!(rt.state.mac_index, 36, "⌘↓ goes to the end");
     cmd_key(&mut rt, Key::Up);
@@ -226,7 +224,7 @@ fn space_command_a_and_escape_select() {
     key(&mut rt, Key::Escape);
     assert!(rt.state.selected(Pane::Mac).is_empty());
     // On the drive side the same keys select drive files.
-    key(&mut rt, Key::Tab);
+    key(&mut rt, Key::Right);
     cmd(&mut rt, 'a');
     assert!(rt.state.drive_eps.iter().all(|e| e.selected));
     assert!(rt.state.mac.iter().all(|e| !e.selected));
@@ -396,7 +394,7 @@ fn toolbar_buttons_open_their_menus() {
 }
 
 #[test]
-fn the_row_menu_acts_on_what_it_was_opened_on() {
+fn the_row_menu_keeps_the_picks_and_selects_a_show() {
     let (mut rt, _) = started();
     click(&mut rt, "mac-row-3");
     right_click(&mut rt, "mac-row-0");
@@ -405,7 +403,11 @@ fn the_row_menu_acts_on_what_it_was_opened_on() {
         "a right-click opens the row menu"
     );
     let picked: Vec<usize> = (0..37).filter(|&i| rt.state.mac[i].selected).collect();
-    assert_eq!(picked, [0], "an unselected row replaces the selection");
+    assert_eq!(picked, [3], "a right-click leaves the checked rows alone");
+    assert_eq!(rt.state.mac_index, 0, "and moves the cursor");
+    rt.resolve_popup(None).unwrap();
+    click(&mut rt, "mac-row-3");
+    right_click(&mut rt, "mac-row-0");
     rt.resolve_popup(Some("show")).unwrap();
     rt.frame(DT);
     let show = rt.state.mac[0].show_name.clone();
@@ -543,7 +545,7 @@ fn the_debug_log_opens_copies_and_closes() {
 #[test]
 fn delete_asks_first_and_return_is_the_safe_answer() {
     let (mut rt, b) = started();
-    key(&mut rt, Key::Tab);
+    key(&mut rt, Key::Right);
     key(&mut rt, Key::Backspace);
     assert_eq!(
         rt.state.view,
@@ -597,7 +599,7 @@ fn sync_needs_a_library_selection_and_room_for_it() {
     let (mut rt, _) = started();
     cmd_key(&mut rt, Key::Enter);
     assert!(!rt.state.syncing());
-    key(&mut rt, Key::Tab);
+    key(&mut rt, Key::Right);
     cmd(&mut rt, 'a');
     cmd_key(&mut rt, Key::Enter);
     assert!(
@@ -605,7 +607,7 @@ fn sync_needs_a_library_selection_and_room_for_it() {
         "a drive selection is not something to sync"
     );
 
-    key(&mut rt, Key::Tab);
+    key(&mut rt, Key::Left);
     space(&mut rt);
     rt.state.current_drive.as_mut().unwrap().free_space = Some(1_000);
     rt.frame(DT);
@@ -697,7 +699,7 @@ fn sync_shows_progress_then_copies_and_rescans() {
     let t = rt.state.toast.clone().unwrap();
     assert_eq!(t.message, "Copied 2 episodes to WALKMAN");
     assert_eq!(t.level, Level::Success);
-    assert_eq!(t.action, Some(ToastAction::Eject));
+    assert_eq!(t.action, Some(ToastAction::Eject("demo-walkman".into())));
 }
 
 #[test]
@@ -945,6 +947,129 @@ fn every_menu_item_builds_and_tracks_what_it_can_do() {
     let on = crate::menus::states_for_test(&rt.state);
     assert!(on[sync], "something to sync");
     assert!(on[hide_checked]);
+}
+
+#[test]
+fn a_scan_started_before_an_eject_does_not_bring_the_drive_back() {
+    let (mut rt, _) = started();
+    let drives = rt.state.drives.clone();
+    let epoch = rt.state.scan_epoch;
+    click(&mut rt, "eject-button");
+    assert!(rt.state.current_drive.is_none());
+    // A watch scan from before the eject answers late, still listing WALKMAN.
+    logic::apply(
+        &mut rt.state,
+        Msg::DrivesScanned {
+            reason: ScanReason::Watch,
+            epoch,
+            result: Ok(drives),
+        },
+    );
+    assert!(rt.state.current_drive.is_none(), "not selected again");
+    assert_eq!(rt.state.drives.len(), 2);
+}
+
+#[test]
+fn an_unreadable_library_says_why_in_place_of_the_list() {
+    let (mut rt, _) = started();
+    rt.state.mac.clear();
+    let err = "Could not read the Podcasts library at /x: unable to open database file. \
+               If macOS blocked access, give this app Full Disk Access in System Settings > \
+               Privacy & Security."
+        .to_string();
+    let generation = rt.state.mac_generation;
+    logic::apply(
+        &mut rt.state,
+        Msg::MacLoaded {
+            generation,
+            version: Some(1),
+            result: Err(err.clone()),
+        },
+    );
+    assert!(rt.state.error.is_empty(), "the pane explains, not a banner");
+    key(&mut rt, Key::Home);
+    assert!(rt.find("open-privacy").is_some());
+    assert!(
+        rt.find("mac-empty").is_none(),
+        "no claim that nothing is downloaded"
+    );
+    // The retry answers the same: nothing new in the log, no banner.
+    let logged = rt.state.debug_messages.len();
+    logic::apply(
+        &mut rt.state,
+        Msg::MacLoaded {
+            generation,
+            version: Some(1),
+            result: Err(err),
+        },
+    );
+    assert_eq!(rt.state.debug_messages.len(), logged);
+    assert!(rt.state.error.is_empty());
+}
+
+#[test]
+fn shift_arrows_shrink_the_range_too() {
+    let (mut rt, _) = started();
+    click(&mut rt, "mac-row-2");
+    keys_shift(&mut rt, Key::Down);
+    keys_shift(&mut rt, Key::Down);
+    let picked = |rt: &Runtime<State>| -> Vec<usize> {
+        (0..8).filter(|&i| rt.state.mac[i].selected).collect()
+    };
+    assert_eq!(picked(&rt), [2, 3, 4]);
+    keys_shift(&mut rt, Key::Up);
+    assert_eq!(picked(&rt), [2, 3], "going back lets rows go");
+    keys_shift(&mut rt, Key::Up);
+    keys_shift(&mut rt, Key::Up);
+    assert_eq!(
+        picked(&rt),
+        [1, 2],
+        "and past the anchor grows the other way"
+    );
+}
+
+#[test]
+fn error_toasts_stay_until_dismissed() {
+    let (mut rt, _) = started();
+    rt.state
+        .notify("Could not eject WALKMAN: busy", Level::Error, None);
+    for _ in 0..((logic::TOAST_SECS / DT) as usize + 60) {
+        rt.frame(DT);
+    }
+    assert!(rt.state.toast.is_some());
+    click(&mut rt, "toast-close");
+    assert!(rt.state.toast.is_none());
+}
+
+#[test]
+fn the_quit_question_goes_away_when_the_sync_ends() {
+    let (mut rt, _) = threaded(10);
+    space(&mut rt);
+    cmd_key(&mut rt, Key::Enter);
+    assert!(rt.state.syncing());
+    cmd(&mut rt, 'q');
+    assert_eq!(rt.state.view, AppView::QuitConfirm);
+    until(&mut rt, "the sync to finish", |s| !s.syncing());
+    assert_eq!(rt.state.view, AppView::Normal);
+    assert!(!rt.state.quit_requested);
+}
+
+#[test]
+fn the_toast_ejects_the_drive_it_names() {
+    let (mut rt, _) = started();
+    rt.state.notify(
+        "Copied 1 episode to ECHO MINI",
+        Level::Success,
+        Some(ToastAction::Eject("demo-echo".into())),
+    );
+    key(&mut rt, Key::Home);
+    click(&mut rt, "toast-eject");
+    assert_eq!(
+        rt.state.current_drive.as_ref().unwrap().id,
+        "demo-walkman",
+        "the current drive stays"
+    );
+    assert!(!rt.state.drives.iter().any(|d| d.id == "demo-echo"));
 }
 
 #[test]

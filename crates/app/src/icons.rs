@@ -109,3 +109,15 @@ pub static INFO: Icon = Icon {
     view: 16.0,
     body: r#"<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M8 7.2V11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="5" r="0.85" fill="currentColor"/>"#,
 };
+
+pub static SELECT_NEW: Icon = Icon {
+    name: "pa-select-new",
+    view: 16.0,
+    body: r#"<rect x="1.9" y="1.9" width="12.2" height="12.2" rx="3" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M8 5V11M5 8H11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+};
+
+pub static EYE_OFF: Icon = Icon {
+    name: "pa-eye-off",
+    view: 16.0,
+    body: r#"<path d="M1.8 8C3.2 5.3 5.4 3.9 8 3.9S12.8 5.3 14.2 8C12.8 10.7 10.6 12.1 8 12.1S3.2 10.7 1.8 8Z" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M2.5 13.5L13.5 2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+};
