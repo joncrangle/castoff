@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/joncrangle/castoff/compare/v0.1.0...v0.2.0) (2026-12-14)
+
+
+### Features
+
+* rework Castoff as a native Mac GUI ([#6](https://github.com/joncrangle/castoff/issues/6)) ([a53fcb4](https://github.com/joncrangle/castoff/commit/a53fcb4937315d2ba3e87a80d135cc8429f90a8e))
+
 ## 0.1.0 (2026-11-13)
 
 
