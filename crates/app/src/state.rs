@@ -41,6 +41,16 @@ pub enum BoatMove {
     Wiggle,
 }
 
+/// What set the banner's error. A background job's error goes away when the same job next
+/// succeeds; one the user caused (a sync or delete) stays until dismissed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorFrom {
+    Library,
+    Drive,
+    Scan,
+    User,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
     Mac,
@@ -223,6 +233,7 @@ pub struct State {
     pub scanning: bool,
     pub progress: TransferProgress,
     pub error: String,
+    pub error_from: ErrorFrom,
     pub debug_messages: Vec<DebugMessage>,
     pub last_key: Option<String>,
     /// The theme on screen, which the picker previews.
@@ -241,6 +252,12 @@ pub struct State {
     pub keyboard_nav: bool,
     /// A delete is running.
     pub deleting: bool,
+    /// The episodes the delete dialog asks about, then deletes: fixed when it opens, so a
+    /// right-click can name one row and the picks can change while it runs.
+    pub doomed: Vec<Episode>,
+    /// When the delete or quit dialog opened (`Tx::clock`): its confirm chord is ignored for a
+    /// moment, so a held or double-tapped ⌘⌫ can't open and answer it at once.
+    pub confirm_at: f64,
     /// Drive loads answer with this; an older answer is dropped.
     pub drive_generation: u64,
     /// Eject as soon as the drive load in flight finishes.
@@ -261,8 +278,9 @@ pub struct State {
     pub scan_epoch: u64,
     /// The pointer is over the toast, which holds it up.
     pub toast_hover: bool,
-    /// After a sync with failures: deselect these once the drive's list shows them copied.
-    pub pending_deselect: Vec<String>,
+    /// After a sync with failures: the drive, and the ids to deselect once its list shows them
+    /// copied.
+    pub pending_deselect: Option<(String, Vec<String>)>,
     /// The logo's sailboat: its latest move and how many moves have played. While a sync runs
     /// it bobs along instead.
     pub boat: (BoatMove, u64),
@@ -324,6 +342,7 @@ impl State {
             scanning: false,
             progress: TransferProgress::default(),
             error: String::new(),
+            error_from: ErrorFrom::User,
             debug_messages: Vec::new(),
             last_key: None,
             theme: DEFAULT_THEME.into(),
@@ -334,6 +353,8 @@ impl State {
             last_filter: (String::new(), false),
             keyboard_nav: false,
             deleting: false,
+            doomed: Vec::new(),
+            confirm_at: f64::NEG_INFINITY,
             drive_generation: 0,
             eject_pending: false,
             sync_drive: None,
@@ -344,7 +365,7 @@ impl State {
             mac_error: None,
             scan_epoch: 0,
             toast_hover: false,
-            pending_deselect: Vec::new(),
+            pending_deselect: None,
             boat: (BoatMove::Launch, 0),
             hide_synced: false,
             mac_anchor: None,
@@ -409,9 +430,23 @@ impl State {
         self.sync_cancel.is_some()
     }
 
-    /// Anything that changes the drive is running: a sync, a delete or an eject.
+    /// Anything that changes the drive is running: a sync, a delete or an eject (or one waiting
+    /// for the drive's list).
     pub fn busy(&self) -> bool {
-        self.syncing() || self.ejecting || self.deleting
+        self.syncing() || self.ejecting || self.eject_pending || self.deleting
+    }
+
+    /// Shows `e` in the banner.
+    pub fn fail(&mut self, from: ErrorFrom, e: impl Into<String>) {
+        self.error = e.into();
+        self.error_from = from;
+    }
+
+    /// `from` worked this time: its error, if the banner shows one, no longer holds.
+    pub fn recovered(&mut self, from: ErrorFrom) {
+        if self.error_from == from {
+            self.error.clear();
+        }
     }
 
     /// Sync and delete need the drive's list to be current (it decides what's "on drive").

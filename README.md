@@ -20,14 +20,14 @@ A native macOS app that copies your downloaded Apple Podcasts episodes to an ext
 
 ## Using Castoff
 
-Click an episode to select it, and shift-click to select a range. Right-click a row to select a whole show or show the file in Finder. Start typing to search. The bar at the bottom shows how much space the drive has and what your selection will use. Every action is also in the menu bar.
+Click an episode to select it, and shift-click to select a range. Right-click a row to sync or delete just that episode, select a whole show, or show the file in Finder. Start typing to search. The bar at the bottom shows how much space the drive has and what your selection will use. Every action is also in the menu bar.
 
 | Action | Keys |
 | --- | --- |
 | Move / extend selection | `↑` `↓` / `⇧↑` `⇧↓` |
-| Select / select all | `Space` / `⌘A` |
+| Select / select all / deselect all | `Space` / `⌘A` / `⌘⇧A` |
 | Switch list | `Tab`, `←` `→` |
-| Search | type, or `⌘F` |
+| Search / clear search | type, or `⌘F` / `Esc` |
 | Sync selected | `⌘↩` (or `↩` in the library) |
 | Delete selected from drive | `⌘⌫` (or `⌫` in the drive list) |
 | Choose drive / eject | `⌘D` / `⌘E` |

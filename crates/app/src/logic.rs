@@ -11,7 +11,9 @@ use castoff_core::format::format_bytes;
 use castoff_core::{Drive, Episode, SyncOutcome, TransferProgress, mark_on_drive};
 use rune::Tx;
 
-use crate::state::{AppView, BoatMove, Level, Msg, Pane, ScanReason, State, ToastAction};
+use crate::state::{
+    AppView, BoatMove, ErrorFrom, Level, Msg, Pane, ScanReason, State, ToastAction,
+};
 use crate::theme::is_theme;
 
 /// How often the drive list (and the library's version) is re-read.
@@ -92,7 +94,8 @@ pub fn select_drive(s: &mut State, drive: Drive) {
         s.drive_eps.clear();
         s.drive_index = 0;
         s.drive_anchor = None;
-        s.eject_pending = false;
+        s.pending_deselect = None;
+        s.recovered(ErrorFrom::Drive);
         unmark(&mut s.mac);
     }
     load_drive(s, drive);
@@ -140,7 +143,13 @@ pub fn start_sync(s: &mut State, episodes: Vec<Episode>) {
     if !s.can_change_drive() {
         return;
     }
-    if let Some(short) = s.shortfall() {
+    // What this sync adds (episodes already there are skipped), against the room left.
+    let need: u64 = episodes
+        .iter()
+        .filter(|e| !e.on_drive)
+        .map(|e| e.file_size)
+        .sum();
+    if let Some(short) = drive.free_space.filter(|&f| need > f).map(|f| need - f) {
         s.notify(
             format!(
                 "Not enough space on {}: {} more needed",
@@ -154,7 +163,7 @@ pub fn start_sync(s: &mut State, episodes: Vec<Episode>) {
     }
     s.error.clear();
     s.progress = TransferProgress {
-        current_file: "Preparing...".into(),
+        current_file: "Preparing…".into(),
         ..Default::default()
     };
     let cancel = Arc::new(AtomicBool::new(false));
@@ -185,13 +194,18 @@ pub fn cancel_sync(s: &mut State) {
     if let Some(cancel) = &s.sync_cancel
         && !cancel.swap(true, Ordering::SeqCst)
     {
-        s.log("Cancelling sync...", Level::Info);
+        s.log("Cancelling sync…", Level::Info);
     }
 }
 
 /// Opens the delete confirmation when there is something to delete.
 pub fn ask_delete(s: &mut State) {
     let doomed = s.selected(Pane::Drive);
+    ask_delete_these(s, doomed);
+}
+
+/// Opens the delete confirmation for `doomed` (the picks, or the one row a right-click named).
+pub fn ask_delete_these(s: &mut State, doomed: Vec<Episode>) {
     if doomed.is_empty() || !s.can_change_drive() {
         return;
     }
@@ -206,12 +220,14 @@ pub fn ask_delete(s: &mut State) {
             !mac.iter().any(|e| e.on_drive)
         })
         .count();
+    s.doomed = doomed;
     s.view = AppView::Confirm;
 }
 
+/// The confirmation's Delete: deletes what it asked about.
 pub fn delete_selected(s: &mut State) {
-    let selected = s.selected(Pane::Drive);
     s.view = AppView::Normal;
+    let selected = s.doomed.clone();
     if selected.is_empty() || !s.can_change_drive() {
         return;
     }
@@ -240,10 +256,10 @@ pub fn eject(s: &mut State) {
         return;
     }
     if s.loading_drive {
+        // Shown as "Ejecting…"; `DriveLoaded` starts it.
         s.eject_pending = true;
         return;
     }
-    s.eject_pending = false;
     start_eject(s, drive);
 }
 
@@ -384,6 +400,7 @@ pub fn apply(s: &mut State, msg: Msg) {
                 Ok(episodes) => {
                     s.mac_load_failed = false;
                     s.mac_error = None;
+                    s.recovered(ErrorFrom::Library);
                     let same = episodes.len() == s.mac.len()
                         && episodes.iter().zip(&s.mac).all(|(a, b)| a.id == b.id);
                     if !(quiet && same) {
@@ -402,7 +419,7 @@ pub fn apply(s: &mut State, msg: Msg) {
                     if s.mac_error.as_ref() != Some(&e) {
                         s.log(e.clone(), Level::Error);
                         if !s.mac.is_empty() {
-                            s.error = e.clone();
+                            s.fail(ErrorFrom::Library, e.clone());
                         }
                     }
                     s.mac_error = Some(e);
@@ -422,6 +439,7 @@ pub fn apply(s: &mut State, msg: Msg) {
             }
             match result {
                 Ok(mut drives) => {
+                    s.recovered(ErrorFrom::Scan);
                     sort_favorites_first(s, &mut drives);
                     s.log(format!("Found {} drives", drives.len()), Level::Info);
                     let gone = s
@@ -458,10 +476,12 @@ pub fn apply(s: &mut State, msg: Msg) {
                     }
                 }
                 Err(e) => {
-                    s.error = e.clone();
+                    // The drives already known stay: the watch keeps them current.
+                    s.fail(ErrorFrom::Scan, e.clone());
                     s.log(e, Level::Error);
-                    s.drives.clear();
-                    s.loading_drive = false;
+                    if s.current_drive.is_none() {
+                        s.loading_drive = false;
+                    }
                 }
             }
         }
@@ -496,23 +516,30 @@ pub fn apply(s: &mut State, msg: Msg) {
                         format!("Loaded {} drive episodes", episodes.len()),
                         Level::Info,
                     );
+                    s.recovered(ErrorFrom::Drive);
                     replace_list(s, Pane::Drive, episodes);
                     remark(s);
-                    let ids = std::mem::take(&mut s.pending_deselect);
-                    for e in s.mac.iter_mut() {
-                        if e.on_drive && ids.contains(&e.id) {
-                            e.selected = false;
+                    if let Some((_, ids)) = s
+                        .pending_deselect
+                        .take()
+                        .filter(|(drive, _)| *drive == drive_id)
+                    {
+                        for e in s.mac.iter_mut() {
+                            if e.on_drive && ids.contains(&e.id) {
+                                e.selected = false;
+                            }
                         }
                     }
                 }
                 Err(e) => {
-                    s.error = e.clone();
+                    s.fail(ErrorFrom::Drive, e.clone());
                     s.log(e, Level::Error);
                     s.drive_eps.clear();
+                    s.pending_deselect = None;
                     remark(s);
                 }
             }
-            if s.eject_pending {
+            if std::mem::take(&mut s.eject_pending) {
                 eject(s);
             }
         }
@@ -529,6 +556,10 @@ pub fn apply(s: &mut State, msg: Msg) {
         } => {
             s.deleting = false;
             let ok = result.is_ok();
+            let deleted: HashSet<String> = std::mem::take(&mut s.doomed)
+                .into_iter()
+                .map(|e| e.id)
+                .collect();
             match result {
                 Ok(()) => {
                     s.log(format!("Deleted {}", plural(count, "file")), Level::Info);
@@ -543,14 +574,17 @@ pub fn apply(s: &mut State, msg: Msg) {
                     );
                 }
                 Err(e) => {
-                    s.error = e.clone();
+                    s.fail(ErrorFrom::User, e.clone());
                     s.log(e, Level::Error);
                 }
             }
-            // After a failure, what's still there stays picked to try again.
+            // After a failure, what's still there stays picked to try again; anything picked
+            // while the delete ran stays picked either way.
             if ok {
                 for e in s.drive_eps.iter_mut() {
-                    e.selected = false;
+                    if deleted.contains(&e.id) {
+                        e.selected = false;
+                    }
                 }
                 s.drive_anchor = None;
             }
@@ -626,9 +660,12 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
             }
             if let Some((file, err)) = failed.first() {
                 partial = true;
-                s.error = format!(
-                    "{} failed to copy ({file}: {err})",
-                    plural(failed.len(), "file")
+                s.fail(
+                    ErrorFrom::User,
+                    format!(
+                        "{} failed to copy ({file}: {err})",
+                        plural(failed.len(), "file")
+                    ),
                 );
                 s.notify(
                     format!("Copied {copied} of {} to {name}", copied + failed.len()),
@@ -663,14 +700,14 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
         }
         Err(e) => {
             s.log(format!("Sync failed: {e}"), Level::Error);
-            s.error = e;
+            s.fail(ErrorFrom::User, e);
             false
         }
     };
     if finished && partial {
         // Deselect only what made it, once the drive's list shows it; the rest stay picked to
         // try again.
-        s.pending_deselect = ids.into_iter().collect();
+        s.pending_deselect = target.map(|t| (t.id, ids.into_iter().collect()));
     } else if finished {
         // Only what was synced: anything picked while it ran stays picked.
         for e in s.mac.iter_mut() {
@@ -711,6 +748,8 @@ fn drive_gone(s: &mut State, drive_id: &str) {
         s.drive_anchor = None;
         s.loading_drive = false;
         s.eject_pending = false;
+        s.pending_deselect = None;
+        s.recovered(ErrorFrom::Drive);
         // Drops the answer of a load still in flight.
         s.drive_generation += 1;
         unmark(&mut s.mac);

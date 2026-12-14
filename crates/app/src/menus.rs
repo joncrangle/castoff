@@ -51,6 +51,7 @@ fn states(s: &State) -> Vec<bool> {
     vec![
         normal,                                                         // Find…
         normal && !visible.is_empty(),                                  // Select All
+        normal && s.list(s.focused).iter().any(|e| e.selected),         // Deselect All
         normal && new,                                                  // Select New Episodes
         normal && s.can_change_drive() && s.to_copy().next().is_some(), // Sync Selected
         normal && s.can_change_drive() && drive_selected,               // Delete Selected…
@@ -75,7 +76,14 @@ pub fn items(on: &[bool]) -> Vec<MenuItem<State>> {
         item("Select All", "Episodes", Some("mod+a"), at(1), |s, tx| {
             chord(s, tx, "a")
         }),
-        item("Select New Episodes", "Episodes", None, at(2), |s, _| {
+        item(
+            "Deselect All",
+            "Episodes",
+            Some("mod+shift+a"),
+            at(2),
+            |s, tx| chord(s, tx, "shift-a"),
+        ),
+        item("Select New Episodes", "Episodes", None, at(3), |s, _| {
             keys::select_new(s)
         }),
         MenuItem::separator().menu("Episodes"),
@@ -83,39 +91,39 @@ pub fn items(on: &[bool]) -> Vec<MenuItem<State>> {
             "Sync Selected",
             "Episodes",
             Some("mod+enter"),
-            at(3),
+            at(4),
             |s, tx| chord(s, tx, "return"),
         ),
         item(
             "Delete Selected from Drive…",
             "Episodes",
             Some("mod+backspace"),
-            at(4),
+            at(5),
             |s, tx| chord(s, tx, "delete"),
         ),
         MenuItem::separator().menu("Episodes"),
-        item("Refresh", "Episodes", Some("mod+r"), at(5), |s, tx| {
+        item("Refresh", "Episodes", Some("mod+r"), at(6), |s, tx| {
             chord(s, tx, "r")
         }),
-        item("Choose Drive…", "Drive", Some("mod+d"), at(6), |s, tx| {
+        item("Choose Drive…", "Drive", Some("mod+d"), at(7), |s, tx| {
             chord(s, tx, "d")
         }),
-        item("Eject", "Drive", Some("mod+e"), at(7), |s, tx| {
+        item("Eject", "Drive", Some("mod+e"), at(8), |s, tx| {
             chord(s, tx, "e")
         }),
         MenuItem::separator().menu("Drive"),
-        item("Cancel Sync", "Drive", Some("mod+."), at(8), |s, tx| {
+        item("Cancel Sync", "Drive", Some("mod+."), at(9), |s, tx| {
             chord(s, tx, ".")
         }),
-        item("Hide Synced Episodes", "View", None, at(9), |s, _| {
+        item("Hide Synced Episodes", "View", None, at(10), |s, _| {
             logic::toggle_hide_synced(s)
         })
-        .checked(on.get(10).copied().unwrap_or(false)),
+        .checked(on.get(11).copied().unwrap_or(false)),
         MenuItem::separator().menu("View"),
-        item("Theme…", "View", Some("mod+,"), at(11), |s, tx| {
+        item("Theme…", "View", Some("mod+,"), at(12), |s, tx| {
             chord(s, tx, ",")
         }),
-        item("Activity Log", "View", Some("mod+l"), at(12), |s, tx| {
+        item("Activity Log", "View", Some("mod+l"), at(13), |s, tx| {
             chord(s, tx, "l")
         }),
     ]

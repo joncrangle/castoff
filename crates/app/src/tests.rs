@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use castoff_core::{Backend, Settings};
-use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, Runtime, TextEdit};
+use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime, TextEdit};
 
 use crate::demo::{DemoBackend, Timing};
 use crate::keys;
 use crate::logic;
-use crate::state::{AppView, Level, Msg, Pane, ScanReason, State, ToastAction};
+use crate::state::{AppView, ErrorFrom, Level, Msg, Pane, ScanReason, State, ToastAction};
 use crate::view::view;
 
 const DT: f64 = 1.0 / 60.0;
@@ -61,6 +61,25 @@ fn key(rt: &mut Runtime<State>, k: Key) {
 
 fn cmd_key(rt: &mut Runtime<State>, k: Key) {
     press(rt, k, Mods::CMD);
+}
+
+/// ⌘⇧A: Deselect All.
+fn deselect_all(rt: &mut Runtime<State>) {
+    press(
+        rt,
+        Key::Command('a'),
+        Mods {
+            shift: true,
+            ..Mods::CMD
+        },
+    );
+}
+
+/// Lets `secs` pass on the window's clock.
+fn wait(rt: &mut Runtime<State>, secs: f64) {
+    for _ in 0..(secs / DT).ceil() as usize {
+        rt.frame(DT);
+    }
 }
 
 fn keys_shift(rt: &mut Runtime<State>, k: Key) {
@@ -206,7 +225,7 @@ fn letters_start_a_search_instead_of_acting() {
 }
 
 #[test]
-fn space_command_a_and_escape_select() {
+fn space_command_a_and_deselect_all_select() {
     let (mut rt, _) = started();
     space(&mut rt);
     assert!(rt.state.mac[0].selected);
@@ -215,13 +234,18 @@ fn space_command_a_and_escape_select() {
     cmd(&mut rt, 'a');
     assert!(rt.state.mac.iter().all(|e| e.selected));
     key(&mut rt, Key::Escape);
+    assert!(
+        rt.state.mac.iter().all(|e| e.selected),
+        "Escape leaves the picks alone"
+    );
+    deselect_all(&mut rt);
     assert!(rt.state.mac.iter().all(|e| !e.selected));
     key(&mut rt, Key::Down);
     space(&mut rt);
     key(&mut rt, Key::Down);
     space(&mut rt);
     assert_eq!(rt.state.selected(Pane::Mac).len(), 2);
-    key(&mut rt, Key::Escape);
+    deselect_all(&mut rt);
     assert!(rt.state.selected(Pane::Mac).is_empty());
     // On the drive side the same keys select drive files.
     key(&mut rt, Key::Right);
@@ -353,9 +377,10 @@ fn search_filters_both_lists_and_escape_clears_it() {
         "and keeps the selection"
     );
     key(&mut rt, Key::Escape);
-    assert!(
-        rt.state.selected(Pane::Mac).is_empty(),
-        "then clears the selection"
+    assert_eq!(
+        rt.state.selected(Pane::Mac).len(),
+        6,
+        "a second Escape doesn't throw the picks away"
     );
 }
 
@@ -563,6 +588,7 @@ fn delete_asks_first_and_return_is_the_safe_answer() {
     assert_eq!(b.files_on("demo-walkman").len(), 9);
     cmd_key(&mut rt, Key::Backspace);
     assert_eq!(rt.state.view, AppView::Confirm, "⌘⌫ asks too");
+    wait(&mut rt, 0.6);
     cmd_key(&mut rt, Key::Backspace);
     assert_eq!(rt.state.view, AppView::Normal);
     assert_eq!(b.files_on("demo-walkman").len(), 7);
@@ -833,8 +859,13 @@ fn eject_unmounts_the_drive_and_says_so() {
 fn eject_while_the_drive_is_loading_waits_for_it() {
     let (mut rt, _) = started();
     rt.state.loading_drive = true;
-    logic::eject(&mut rt.state);
+    click(&mut rt, "eject-button");
     assert!(rt.state.eject_pending && !rt.state.ejecting);
+    assert!(
+        rt.find("working").is_some(),
+        "the action bar says it's ejecting"
+    );
+    assert!(rt.state.busy(), "and nothing else starts meanwhile");
     let drive = rt.state.current_drive.clone().unwrap();
     logic::load_drive(&mut rt.state, drive);
     rt.frame(DT);
@@ -935,12 +966,12 @@ fn every_menu_item_builds_and_tracks_what_it_can_do() {
     // `item` panics on a shortcut that doesn't parse.
     let _ = crate::menus::install(rune::App::new(crate::spec()));
     let (mut rt, _) = started();
-    let sync = 3;
-    let delete = 4;
-    let cancel = 8;
-    let hide_checked = 10;
+    let sync = 4;
+    let delete = 5;
+    let cancel = 9;
+    let hide_checked = 11;
     let on = crate::menus::states_for_test(&rt.state);
-    assert_eq!(crate::menus::items(&on).len(), 16, "13 items, 3 separators");
+    assert_eq!(crate::menus::items(&on).len(), 17, "14 items, 3 separators");
     assert!(!on[sync] && !on[delete] && !on[cancel] && !on[hide_checked]);
     space(&mut rt);
     click(&mut rt, "hide-synced");
@@ -1083,4 +1114,110 @@ fn every_scene_builds_and_renders_its_view() {
         rt.frame(DT);
         assert!(rt.find("header").is_some(), "{name}");
     }
+}
+
+#[test]
+fn a_held_or_doubled_delete_chord_does_not_confirm() {
+    let (mut rt, b) = started();
+    click(&mut rt, "drive-row-0");
+    cmd_key(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.view, AppView::Confirm);
+    cmd_key(&mut rt, Key::Backspace);
+    assert_eq!(
+        rt.state.view,
+        AppView::Confirm,
+        "a quick second press is ignored"
+    );
+    wait(&mut rt, 0.6);
+    rt.physical_input(PhysicalInput::Key {
+        key: PhysicalKeyCode::Backspace,
+        mods: Mods::CMD,
+        pressed: true,
+        repeat: true,
+        text: None,
+        consumed_mods: Mods::NONE,
+    });
+    rt.frame(DT);
+    assert_eq!(rt.state.view, AppView::Confirm, "so is an auto-repeat");
+    assert_eq!(b.files_on("demo-walkman").len(), 9);
+    cmd_key(&mut rt, Key::Backspace);
+    assert_eq!(
+        b.files_on("demo-walkman").len(),
+        8,
+        "a fresh press confirms"
+    );
+}
+
+#[test]
+fn a_banner_from_a_background_reload_goes_when_it_works_again() {
+    let (mut rt, _) = started();
+    let mac = rt.state.mac.clone();
+    let generation = rt.state.mac_generation;
+    logic::apply(
+        &mut rt.state,
+        Msg::MacLoaded {
+            generation,
+            version: None,
+            result: Err("database is locked".into()),
+        },
+    );
+    assert_eq!(rt.state.error, "database is locked");
+    assert_eq!(rt.state.error_from, ErrorFrom::Library);
+    logic::apply(
+        &mut rt.state,
+        Msg::MacLoaded {
+            generation,
+            version: None,
+            result: Ok(mac.clone()),
+        },
+    );
+    assert!(rt.state.error.is_empty(), "the retry worked, so it's gone");
+    // A failed sync's message isn't the library's to clear.
+    rt.state.fail(ErrorFrom::User, "2 files failed to copy");
+    logic::apply(
+        &mut rt.state,
+        Msg::MacLoaded {
+            generation,
+            version: None,
+            result: Ok(mac),
+        },
+    );
+    assert_eq!(rt.state.error, "2 files failed to copy");
+}
+
+#[test]
+fn a_right_click_on_an_unchecked_row_acts_on_that_row_alone() {
+    let (mut rt, b) = started();
+    click(&mut rt, "drive-row-0");
+    click(&mut rt, "drive-row-1");
+    let target = rt.state.drive_eps[2].id.clone();
+    right_click(&mut rt, "drive-row-2");
+    rt.resolve_popup(Some("delete-one")).unwrap();
+    rt.frame(DT);
+    assert_eq!(rt.state.view, AppView::Confirm);
+    assert_eq!(rt.state.doomed.len(), 1);
+    assert_eq!(
+        rt.state.doomed[0].id, target,
+        "the row clicked, not the picks"
+    );
+    wait(&mut rt, 0.6);
+    cmd_key(&mut rt, Key::Backspace);
+    assert_eq!(b.files_on("demo-walkman").len(), 8);
+    assert!(rt.state.drive_eps.iter().all(|e| e.id != target));
+    assert_eq!(
+        rt.state.selected(Pane::Drive).len(),
+        2,
+        "the picks are still picked"
+    );
+    // On the library side, the menu's count matches the Sync button's.
+    click(&mut rt, "mac-row-0");
+    click(&mut rt, "mac-row-1");
+    right_click(&mut rt, "mac-row-0");
+    let menu = rt.popup_menu().unwrap();
+    let n = rt.state.to_copy().count();
+    assert!(
+        format!("{menu:?}").contains(&format!("Sync {n} Episode")),
+        "{menu:?}"
+    );
+    rt.resolve_popup(None).unwrap();
 }

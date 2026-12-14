@@ -12,6 +12,10 @@ use crate::theme::THEMES;
 /// Seconds between two refreshes: refresh is debounced.
 const REFRESH_DEBOUNCE: f64 = 1.0;
 
+/// Seconds after the delete or quit dialog opens before its confirm chord counts, so the ⌘⌫
+/// that opened it can't also answer it (held down, or pressed twice by accident).
+const CONFIRM_GRACE: f64 = 0.5;
+
 /// The search field's key.
 pub const SEARCH: &str = "search-field";
 
@@ -59,6 +63,7 @@ fn command_char(ev: &KeyEvent) -> Option<String> {
         return None;
     }
     match &ev.key {
+        Key::Command(c) if ev.mods.shift && c.eq_ignore_ascii_case(&'a') => Some("shift-a".into()),
         Key::Command(c) => Some(c.to_lowercase().to_string()),
         Key::Text(t) => Some(t.to_lowercase()),
         Key::Backspace | Key::Delete => Some("delete".into()),
@@ -121,15 +126,20 @@ fn type_to_search(s: &mut State, text: &str, tx: &mut Tx) {
 
 /// A ⌘ chord, from the keyboard or a menu item. Returns whether it meant anything.
 pub fn command(s: &mut State, c: &str, tx: &mut Tx) -> bool {
+    let before = s.view;
+    let fresh = !tx.key_repeat() && tx.clock() - s.confirm_at >= CONFIRM_GRACE;
     match (s.view, c) {
         (_, "q") => quit(s, tx),
         (_, ".") => logic::cancel_sync(s),
         (AppView::Normal | AppView::ThemeSelection, ",") => open_themes(s),
         (AppView::Normal | AppView::Debug, "l") => toggle_debug(s),
+        // Too soon after the dialog opened: swallowed, so it stays open.
+        (AppView::Confirm | AppView::QuitConfirm, "delete" | "return") if !fresh => {}
         (AppView::Confirm, "delete" | "return") => logic::delete_selected(s),
         (AppView::QuitConfirm, "delete" | "return") => stop_and_quit(s),
         (AppView::DriveSelection, "r") => logic::scan_for_drives(s),
         (AppView::Normal, "a") => select_all(s, s.focused),
+        (AppView::Normal, "shift-a") => clear_selection(s, s.focused),
         (AppView::Normal, "f") => tx.focus(SEARCH, true),
         (AppView::Normal, "r") => refresh(s, tx),
         (AppView::Normal, "e") => logic::eject(s),
@@ -140,11 +150,19 @@ pub fn command(s: &mut State, c: &str, tx: &mut Tx) -> bool {
         (AppView::Normal, "down") => nav(s, isize::MAX / 2),
         _ => return false,
     }
+    note_dialog(s, before, tx);
     // Only a cursor move scrolls; a command leaves the list where the user scrolled it.
     if matches!(c, "up" | "down") || s.view != AppView::Normal {
         reveal(s, tx);
     }
     true
+}
+
+/// Notes when a confirm dialog has just opened (see `CONFIRM_GRACE`).
+pub fn note_dialog(s: &mut State, before: AppView, tx: &Tx) {
+    if s.view != before && matches!(s.view, AppView::Confirm | AppView::QuitConfirm) {
+        s.confirm_at = tx.clock();
+    }
 }
 
 /// The list element of `pane`, which takes keyboard focus (Tab) and names its cursor row to
@@ -159,7 +177,7 @@ pub fn list_key(pane: Pane) -> &'static str {
 /// ⌘Q. Quitting mid-sync asks first: a half-copied episode is cleaned up only by a cancel.
 pub fn quit(s: &mut State, tx: &mut Tx) {
     if s.syncing() {
-        ask_quit(s);
+        ask_quit(s, tx);
     } else {
         s.quit_requested = true;
         tx.quit();
@@ -167,9 +185,9 @@ pub fn quit(s: &mut State, tx: &mut Tx) {
 }
 
 /// `App::on_quit_request`: the Dock's Quit, the app menu's, or closing the window.
-pub fn quit_request(s: &mut State, _tx: &mut Tx) -> QuitResponse {
+pub fn quit_request(s: &mut State, tx: &mut Tx) -> QuitResponse {
     if s.syncing() {
-        ask_quit(s);
+        ask_quit(s, tx);
         QuitResponse::Defer
     } else {
         s.quit_requested = true;
@@ -177,14 +195,16 @@ pub fn quit_request(s: &mut State, _tx: &mut Tx) -> QuitResponse {
     }
 }
 
-fn ask_quit(s: &mut State) {
+fn ask_quit(s: &mut State, tx: &Tx) {
     if s.quit_when_idle {
         return;
     }
     if s.view == AppView::ThemeSelection {
         s.theme = s.saved_theme.clone();
     }
+    let before = s.view;
     s.view = AppView::QuitConfirm;
+    note_dialog(s, before, tx);
 }
 
 /// "Stop and Quit": cancels the sync, then quits once it has cleaned up (`logic::poll`).
@@ -217,6 +237,7 @@ pub fn reveal(s: &State, tx: &mut Tx) {
 
 /// Handles a named key for the current view; returns whether it meant anything.
 pub fn act(s: &mut State, key: &str, tx: &mut Tx) -> bool {
+    let before = s.view;
     let handled = match s.view {
         AppView::Normal => normal(s, key, tx),
         AppView::ThemeSelection => theme_selection(s, key),
@@ -233,6 +254,7 @@ pub fn act(s: &mut State, key: &str, tx: &mut Tx) -> bool {
         },
     };
     if handled {
+        note_dialog(s, before, tx);
         reveal(s, tx);
     }
     handled
@@ -321,15 +343,8 @@ fn normal(s: &mut State, key: &str, tx: &mut Tx) -> bool {
         }
         "return" if pane == Pane::Mac => logic::sync_selected(s),
         "delete" if pane == Pane::Drive => logic::ask_delete(s),
-        "escape" => {
-            if !s.search.text.is_empty() {
-                clear_search(s);
-            } else if s.list(pane).iter().any(|e| e.selected) {
-                clear_selection(s, pane);
-            } else {
-                return false;
-            }
-        }
+        // Clears the search; the picks stay (Deselect All, ⌘⇧A, lets them go).
+        "escape" if !s.search.text.is_empty() => clear_search(s),
         _ => return false,
     }
     true

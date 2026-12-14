@@ -105,6 +105,8 @@ fn button(
         .label(text_.clone())
         .no_window_drag()
         .disabled(!enabled)
+        .focusable(enabled)
+        .keyboard_focus_only()
         .opacity(if enabled { 1.0 } else { 0.45 });
     if let Some(g) = glyph {
         b = b.child(icon(g, 14.0).color(ink));
@@ -145,6 +147,8 @@ fn icon_button(
         .help_keys(keys_.iter().copied())
         .no_window_drag()
         .disabled(!enabled)
+        .focusable(enabled)
+        .keyboard_focus_only()
         .opacity(if enabled { 1.0 } else { 0.4 })
         .child(icon(glyph, 16.0).color(c.text_secondary));
     if enabled {
@@ -193,11 +197,14 @@ fn chip(
     key: &str,
     text_: &str,
     glyph: Option<&'static rune::Icon>,
-    on: bool,
+    on: Option<bool>,
     enabled: bool,
     help: &str,
     on_press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
+    // `None`: a plain button; `Some`: a toggle, and whether it's on.
+    let toggle = on.is_some();
+    let on = on.unwrap_or(false);
     let ink = if on { c.accent } else { c.text_secondary };
     let mut b = row()
         .key(key.to_string())
@@ -221,7 +228,12 @@ fn chip(
             help.to_string()
         })
         .disabled(!enabled)
+        .focusable(enabled)
+        .keyboard_focus_only()
         .opacity(if enabled { 1.0 } else { 0.45 });
+    if toggle {
+        b = b.checked(on);
+    }
     if let Some(g) = glyph {
         // Compact: the icon alone, with the name as tooltip and label.
         b = b.child(icon(g, 14.0).color(ink));
@@ -555,20 +567,25 @@ fn drive_button(s: &State, c: &Colors) -> El {
         .pl(10.0)
         .pr(7.0)
         .h(32.0)
+        // A steady width keeps the search field from shifting as the name changes.
+        .min_w(150.0)
         .max_w(240.0)
         .radius(8.0)
         .fill(if open { c.hover_strong } else { c.element })
         .border(1.0, c.border.alpha(0.8))
         .role("button")
         .label("Choose Drive")
+        .a11y_value(name.clone())
         .help("Choose a drive")
         .help_keys(["⌘", "D"])
         .no_window_drag()
         .child(icon(&icons::DRIVE, 15.0).color(c.status_drive))
-        .child(label(name, ts(13.0, 600.0), color).truncate())
+        .child(label(name, ts(13.0, 600.0), color).truncate().grow(1.0))
         .child(icon(&icons::CHEVRON_DOWN, 13.0).color(c.text_dim));
     if !s.busy() {
         b = b
+            .focusable(true)
+            .keyboard_focus_only()
             .hover(c.hover_strong)
             .press(c.press)
             .cursor(Cursor::Pointer)
@@ -620,6 +637,8 @@ fn error_banner(s: &State, c: &Colors) -> El {
                 .cursor(Cursor::Pointer)
                 .role("button")
                 .label("Dismiss")
+                .focusable(true)
+                .keyboard_focus_only()
                 .on_press(|s: &mut State| s.error.clear())
                 .child(icon(&icons::CLOSE, 13.0).color(c.error)),
         )
@@ -761,7 +780,7 @@ fn pane(s: &State, c: &Colors, p: Pane, compact: bool) -> El {
                 "select-new",
                 "Select new",
                 compact.then_some(&icons::SELECT_NEW),
-                false,
+                None,
                 has_drive && any_new,
                 "Select every episode that isn't on the drive yet",
                 |s, _| keys::select_new(s),
@@ -771,7 +790,7 @@ fn pane(s: &State, c: &Colors, p: Pane, compact: bool) -> El {
                 "hide-synced",
                 "Hide synced",
                 compact.then_some(&icons::EYE_OFF),
-                s.hide_synced,
+                Some(s.hide_synced),
                 s.hide_synced || (has_drive && any_synced),
                 "Hide episodes that are already on the drive",
                 |s, _| logic::toggle_hide_synced(s),
@@ -1198,7 +1217,8 @@ fn episode_row(
         )
 }
 
-/// The right-click menu on a row.
+/// The right-click menu on a row. As in Finder, it acts on the checked rows when the row is one
+/// of them, and on that row alone when it isn't.
 fn row_menu(s: &mut State, p: Pane, i: usize, at: PointerPress, tx: &mut Tx) {
     if s.view != AppView::Normal {
         return;
@@ -1207,7 +1227,10 @@ fn row_menu(s: &mut State, p: Pane, i: usize, at: PointerPress, tx: &mut Tx) {
         return;
     };
     keys::context_row(s, p, i);
-    let selected = s.list(p).iter().filter(|e| e.selected).count();
+    let drive = s
+        .current_drive
+        .as_ref()
+        .map_or_else(|| "Drive".to_string(), |d| d.name.clone());
     let mut menu = PopupMenu::new()
         .item(PopupItem::new(
             "toggle",
@@ -1218,25 +1241,40 @@ fn row_menu(s: &mut State, p: Pane, i: usize, at: PointerPress, tx: &mut Tx) {
             format!("Select All from “{}”", ep.show_name),
         ))
         .separator();
-    let drive = s.current_drive.as_ref().map(|d| d.name.clone());
-    menu = match p {
-        Pane::Mac => menu.item(
-            PopupItem::new(
-                "sync",
-                match (&drive, selected) {
-                    (Some(d), n) if n > 0 => format!("Sync {} to {d}", plural(n, "Episode")),
-                    _ => "Sync Selected".to_string(),
-                },
+    menu = match (p, ep.selected) {
+        (Pane::Mac, true) => {
+            let n = s.to_copy().count();
+            menu.item(
+                PopupItem::new(
+                    "sync",
+                    if n > 0 {
+                        format!("Sync {} to {drive}", plural(n, "Episode"))
+                    } else {
+                        "Sync Selected".to_string()
+                    },
+                )
+                .enabled(s.can_change_drive() && n > 0),
             )
-            .enabled(s.can_change_drive() && s.to_copy().next().is_some()),
+        }
+        (Pane::Mac, false) => menu.item(
+            PopupItem::new("sync-one", format!("Sync This Episode to {drive}"))
+                .enabled(s.can_change_drive() && !ep.on_drive),
         ),
-        Pane::Drive => menu.item(
-            PopupItem::new(
-                "delete",
-                format!("Delete {} from Drive…", plural(selected.max(1), "Episode")),
+        (Pane::Drive, true) => {
+            let n = s.drive_eps.iter().filter(|e| e.selected).count();
+            menu.item(
+                PopupItem::new(
+                    "delete",
+                    format!("Delete {} from Drive…", plural(n, "Episode")),
+                )
+                .destructive(true)
+                .enabled(s.can_change_drive()),
             )
-            .destructive(true)
-            .enabled(selected > 0 && s.can_change_drive()),
+        }
+        (Pane::Drive, false) => menu.item(
+            PopupItem::new("delete-one", "Delete This Episode from Drive…")
+                .destructive(true)
+                .enabled(s.can_change_drive()),
         ),
     };
     menu = menu
@@ -1245,17 +1283,28 @@ fn row_menu(s: &mut State, p: Pane, i: usize, at: PointerPress, tx: &mut Tx) {
     tx.popup_menu(
         menu,
         at,
-        move |s: &mut State, pick: Option<&str>, tx: &mut Tx| match pick {
-            Some("toggle") => keys::toggle_selection(s, p, i),
-            Some("show") => keys::select_show(s, p, &ep.show_name),
-            Some("sync") => logic::sync_selected(s),
-            Some("delete") => logic::ask_delete(s),
-            Some("reveal") => {
-                if let Err(e) = tx.reveal_path(&ep.file_path) {
-                    s.log(format!("Could not show the file: {e:?}"), Level::Error);
+        move |s: &mut State, pick: Option<&str>, tx: &mut Tx| {
+            let before = s.view;
+            match pick {
+                // By id: the list may have changed while the menu was open.
+                Some("toggle") => {
+                    if let Some(i) = s.list(p).iter().position(|e| e.id == ep.id) {
+                        keys::toggle_selection(s, p, i);
+                    }
                 }
+                Some("show") => keys::select_show(s, p, &ep.show_name),
+                Some("sync") => logic::sync_selected(s),
+                Some("sync-one") => logic::start_sync(s, vec![ep.clone()]),
+                Some("delete") => logic::ask_delete(s),
+                Some("delete-one") => logic::ask_delete_these(s, vec![ep.clone()]),
+                Some("reveal") => {
+                    if let Err(e) = tx.reveal_path(&ep.file_path) {
+                        s.log(format!("Could not show the file: {e:?}"), Level::Error);
+                    }
+                }
+                _ => {}
             }
-            _ => {}
+            keys::note_dialog(s, before, tx);
         },
     );
 }
@@ -1322,6 +1371,8 @@ fn storage_meter(s: &State, c: &Colors, d: &Drive, width: f32) -> El {
 
     let mut bar = row()
         .key("storage-bar")
+        .role("progressbar")
+        .label(format!("Storage on {}", d.name))
         .w(width)
         .h(6.0)
         .radius(3.0)
@@ -1329,6 +1380,13 @@ fn storage_meter(s: &State, c: &Colors, d: &Drive, width: f32) -> El {
         .clip_rounded(3.0);
     if let Some(f) = free {
         let used = (total - f as f32) / total;
+        bar = bar
+            .range_value(f64::from(used.clamp(0.0, 1.0)) * 100.0, 0.0, 100.0)
+            .a11y_value(format!(
+                "{} free of {}",
+                format_bytes(f),
+                format_bytes(d.total_space)
+            ));
         let used_kept = (total - f as f32 - removing as f32).max(0.0) / total;
         let add = (adding as f32 / total).min(1.0 - used);
         bar = bar
@@ -1368,14 +1426,16 @@ fn action_bar(s: &State, c: &Colors, width: f32) -> El {
     if s.syncing() {
         return bar.child(sync_progress(s, c));
     }
-    if s.deleting || s.ejecting {
+    if s.deleting || s.ejecting || s.eject_pending {
         let drive = s
             .current_drive
             .as_ref()
             .map_or("the drive", |d| d.name.as_str());
         let what = if s.deleting {
-            let n = s.drive_eps.iter().filter(|e| e.selected).count();
-            format!("Deleting {} from {drive}…", plural(n, "episode"))
+            format!(
+                "Deleting {} from {drive}…",
+                plural(s.doomed.len(), "episode")
+            )
         } else {
             format!("Ejecting {drive}…")
         };
@@ -1491,7 +1551,7 @@ fn sync_progress(s: &State, c: &Colors) -> El {
     let frac = progress_fraction(s);
     let pct = (frac * 100.0).round() as u32;
     let file = if p.current_file.is_empty() {
-        "Preparing..."
+        "Preparing…"
     } else {
         p.current_file.as_str()
     };
@@ -1526,6 +1586,8 @@ fn sync_progress(s: &State, c: &Colors) -> El {
         .center_y()
         .role("progressbar")
         .label(heading.clone())
+        .range_value(f64::from(pct), 0.0, 100.0)
+        .a11y_value(stats.join(", "))
         .child(spinner("spinner", c.accent))
         .child(
             col()
@@ -1775,7 +1837,7 @@ fn drive_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
         .child(menu_header(c, "DRIVES", Some(rescan)));
     if s.drives.is_empty() {
         let msg = if s.scanning {
-            "Looking for drives..."
+            "Looking for drives…"
         } else {
             "No drives found. Plug in a USB drive or music player."
         };
@@ -2014,7 +2076,7 @@ fn dialog_title(c: &Colors, glyph: &'static rune::Icon, tint: Color, title: Stri
 }
 
 fn confirm(s: &State, c: &Colors) -> El {
-    let doomed: Vec<&Episode> = s.drive_eps.iter().filter(|e| e.selected).collect();
+    let doomed = &s.doomed;
     let n = doomed.len();
     let bytes: u64 = doomed.iter().map(|e| e.file_size).sum();
     let drive = s
@@ -2117,6 +2179,21 @@ fn confirm(s: &State, c: &Colors) -> El {
                 .w_full()
                 .gap(10.0)
                 .justify_end()
+                // The safe default on the right, where a Mac's default button sits; the
+                // destructive one to its left, with its chord on it.
+                .child(
+                    button(
+                        c,
+                        "yes",
+                        "Delete",
+                        Some(&icons::TRASH),
+                        Kind::Destructive,
+                        true,
+                        |s, _| logic::delete_selected(s),
+                    )
+                    .child(keycap(c, "⌘⌫"))
+                    .help("Delete from the drive"),
+                )
                 .child(
                     button(
                         c,
@@ -2128,21 +2205,13 @@ fn confirm(s: &State, c: &Colors) -> El {
                         |s, _| keys::close_overlay(s),
                     )
                     .help_keys(["↩"]),
-                )
-                .child(
-                    button(
-                        c,
-                        "yes",
-                        "Delete",
-                        Some(&icons::TRASH),
-                        Kind::Destructive,
-                        true,
-                        |s, _| logic::delete_selected(s),
-                    )
-                    .help("Delete from the drive")
-                    .help_keys(["⌘", "⌫"]),
                 ),
         )
+}
+
+/// A shortcut shown on a button, as a dimmed suffix.
+fn keycap(c: &Colors, keys_: &str) -> El {
+    label(keys_.to_string(), ts(12.0, 500.0), c.text_dim)
 }
 
 fn quit_confirm(s: &State, c: &Colors) -> El {
@@ -2191,6 +2260,18 @@ fn quit_confirm(s: &State, c: &Colors) -> El {
                 .child(
                     button(
                         c,
+                        "stop-and-quit",
+                        "Stop and Quit",
+                        None,
+                        Kind::Destructive,
+                        true,
+                        |s, _| keys::stop_and_quit(s),
+                    )
+                    .child(keycap(c, "⌘⌫")),
+                )
+                .child(
+                    button(
+                        c,
                         "keep-syncing",
                         "Keep Syncing",
                         None,
@@ -2199,18 +2280,6 @@ fn quit_confirm(s: &State, c: &Colors) -> El {
                         |s, _| keys::close_overlay(s),
                     )
                     .help_keys(["↩"]),
-                )
-                .child(
-                    button(
-                        c,
-                        "stop-and-quit",
-                        "Stop and Quit",
-                        None,
-                        Kind::Destructive,
-                        true,
-                        |s, _| keys::stop_and_quit(s),
-                    )
-                    .help_keys(["⌘", "⌫"]),
                 ),
         )
 }
