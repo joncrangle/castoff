@@ -135,6 +135,28 @@ fn query_rows(conn: &Connection) -> Result<Vec<Row>, rusqlite::Error> {
     rows.collect()
 }
 
+const SIGNATURE_QUERY: &str = "
+    SELECT COUNT(*), COALESCE(MAX(Z_PK), 0), COALESCE(SUM(LENGTH(ZASSETURL)), 0)
+    FROM ZMTEPISODE
+    WHERE ZASSETURL IS NOT NULL
+";
+
+/// A fingerprint of the downloaded episodes: it changes when a download is added or removed,
+/// and not when the Podcasts app writes anything else (play positions, artwork, feeds), which
+/// it does all the time. None when the library can't be read.
+pub fn downloads_signature(db_path: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let conn = open_read_only(db_path).ok()?;
+    let row: (i64, i64, i64) = conn
+        .query_row(SIGNATURE_QUERY, [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    row.hash(&mut h);
+    Some(h.finish())
+}
+
 /// Downloaded episodes from the Podcasts database at `db_path`, newest first, with the size of each
 /// asset file (0 when it can't be found). `on_drive` and `selected` are false.
 ///
@@ -225,6 +247,41 @@ mod tests {
 
     fn insert(db: &Path, sql: &str) {
         Connection::open(db).unwrap().execute_batch(sql).unwrap();
+    }
+
+    #[test]
+    fn the_downloads_signature_changes_with_downloads_only() {
+        let dir = TempDir::new().unwrap();
+        let db = make_db(dir.path());
+        assert_eq!(downloads_signature(&dir.path().join("nope.sqlite")), None);
+        insert(
+            &db,
+            "INSERT INTO ZMTEPISODE (Z_PK, ZPODCASTUUID, ZTITLE, ZASSETURL, ZPUBDATE, ZDURATION)
+             VALUES (1, 'P1', 'One', 'file:///a.mp3', 1, 1),
+                    (2, 'P1', 'Streamed', NULL, 2, 1);",
+        );
+        let first = downloads_signature(&db).unwrap();
+        insert(
+            &db,
+            "UPDATE ZMTEPISODE SET ZTITLE = 'Renamed', ZDURATION = 9",
+        );
+        assert_eq!(
+            downloads_signature(&db),
+            Some(first),
+            "other writes don't count"
+        );
+        insert(
+            &db,
+            "UPDATE ZMTEPISODE SET ZASSETURL = 'file:///b.mp3' WHERE Z_PK = 2",
+        );
+        let second = downloads_signature(&db).unwrap();
+        assert_ne!(second, first, "a new download counts");
+        insert(&db, "UPDATE ZMTEPISODE SET ZASSETURL = NULL WHERE Z_PK = 1");
+        assert_ne!(
+            downloads_signature(&db).unwrap(),
+            second,
+            "a removed one too"
+        );
     }
 
     #[test]

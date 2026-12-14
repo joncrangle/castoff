@@ -9,7 +9,6 @@ pub struct Palette {
     pub bg_base: &'static str,
     pub bg_surface: &'static str,
     pub bg_element: &'static str,
-    pub bg_header: &'static str,
     pub fg_base: &'static str,
     pub fg_sub: &'static str,
     pub fg_dim: &'static str,
@@ -26,12 +25,32 @@ pub struct Palette {
     pub stat_info: &'static str,
 }
 
-/// The "System" palette: macOS's system colours on a dark window.
+/// The "System" palette in Light mode: macOS's system colours on a light window.
+const SYSTEM_LIGHT: Palette = Palette {
+    bg_base: "#ffffff",
+    bg_surface: "#f5f5f7",
+    bg_element: "#e8e8ed",
+    fg_base: "#1d1d1f",
+    fg_sub: "#3c3c43",
+    fg_dim: "#6e6e73",
+    border_base: "#d2d2d7",
+    border_focus: "#0071e3",
+    item_focus: "#0071e3",
+    item_select: "#1d1d1f",
+    item_marker: "#d70015",
+    progress: "#0071e3",
+    key_bind: "#a05a00",
+    stat_error: "#d70015",
+    stat_warn: "#a05a00",
+    stat_success: "#248a3d",
+    stat_info: "#0071e3",
+};
+
+/// The "System" palette in Dark mode: macOS's system colours on a dark window.
 const SYSTEM: Palette = Palette {
     bg_base: "#1e1e1e",
     bg_surface: "#161616",
     bg_element: "#2c2c2e",
-    bg_header: "#3a3a3c",
     fg_base: "#f5f5f7",
     fg_sub: "#d1d1d6",
     fg_dim: "#98989d",
@@ -48,11 +67,50 @@ const SYSTEM: Palette = Palette {
     stat_info: "#64d2ff",
 };
 
+const CATPPUCCIN_LATTE: Palette = Palette {
+    bg_base: "#eff1f5",
+    bg_surface: "#e6e9ef",
+    bg_element: "#ccd0da",
+    fg_base: "#4c4f69",
+    fg_sub: "#5c5f77",
+    fg_dim: "#6c6f85",
+    border_base: "#bcc0cc",
+    border_focus: "#8839ef",
+    item_focus: "#8839ef",
+    item_select: "#dc8a78",
+    item_marker: "#fe640b",
+    progress: "#8839ef",
+    key_bind: "#df8e1d",
+    stat_error: "#d20f39",
+    stat_warn: "#df8e1d",
+    stat_success: "#40a02b",
+    stat_info: "#1e66f5",
+};
+
+const SOLARIZED_LIGHT: Palette = Palette {
+    bg_base: "#fdf6e3",
+    bg_surface: "#eee8d5",
+    bg_element: "#e4ddc8",
+    fg_base: "#586e75",
+    fg_sub: "#657b83",
+    fg_dim: "#839496",
+    border_base: "#d9d2bd",
+    border_focus: "#268bd2",
+    item_focus: "#268bd2",
+    item_select: "#93a1a1",
+    item_marker: "#cb4b16",
+    progress: "#2aa198",
+    key_bind: "#b58900",
+    stat_error: "#dc322f",
+    stat_warn: "#b58900",
+    stat_success: "#859900",
+    stat_info: "#268bd2",
+};
+
 const CATPPUCCIN: Palette = Palette {
     bg_base: "#1e1e2e",
     bg_surface: "#181825",
     bg_element: "#313244",
-    bg_header: "#6b5885",
     fg_base: "#cdd6f4",
     fg_sub: "#bac2de",
     fg_dim: "#a6adc8",
@@ -73,7 +131,6 @@ const CYBERDREAM: Palette = Palette {
     bg_base: "#16181a",
     bg_surface: "#1e2124",
     bg_element: "#3c4048",
-    bg_header: "#16181a",
     fg_base: "#ffffff",
     fg_sub: "#7b8496",
     fg_dim: "#3c4048",
@@ -94,7 +151,6 @@ const DRACULA: Palette = Palette {
     bg_base: "#282a36",
     bg_surface: "#21222c",
     bg_element: "#44475a",
-    bg_header: "#44475a",
     fg_base: "#f8f8f2",
     fg_sub: "#6272a4",
     fg_dim: "#6272a4",
@@ -115,7 +171,6 @@ const GRUVBOX: Palette = Palette {
     bg_base: "#282828",
     bg_surface: "#3c3836",
     bg_element: "#504945",
-    bg_header: "#3c3836",
     fg_base: "#ebdbb2",
     fg_sub: "#bdae93",
     fg_dim: "#a89984",
@@ -136,7 +191,6 @@ const KANAGAWA: Palette = Palette {
     bg_base: "#1f1f28",
     bg_surface: "#1f1f28",
     bg_element: "#2a2a37",
-    bg_header: "#1f1f28",
     fg_base: "#dcd7ba",
     fg_sub: "#c8c093",
     fg_dim: "#727169",
@@ -157,7 +211,6 @@ const KANSO: Palette = Palette {
     bg_base: "#14171d",
     bg_surface: "#1f1f26",
     bg_element: "#393b44",
-    bg_header: "#14171d",
     fg_base: "#c5c9c7",
     fg_sub: "#9ca6a6",
     fg_dim: "#717c7c",
@@ -178,7 +231,6 @@ const MONOKAI: Palette = Palette {
     bg_base: "#272822",
     bg_surface: "#221f22",
     bg_element: "#3e3d32",
-    bg_header: "#403e41",
     fg_base: "#fcfcfa",
     fg_sub: "#75715e",
     fg_dim: "#75715e",
@@ -199,7 +251,6 @@ const NORD: Palette = Palette {
     bg_base: "#2e3440",
     bg_surface: "#3b4252",
     bg_element: "#434c5e",
-    bg_header: "#3b4252",
     fg_base: "#d8dee9",
     fg_sub: "#e5e9f0",
     fg_dim: "#eceff4",
@@ -220,7 +271,6 @@ const ONE_DARK: Palette = Palette {
     bg_base: "#282c34",
     bg_surface: "#21252b",
     bg_element: "#2c313a",
-    bg_header: "#21252b",
     fg_base: "#abb2bf",
     fg_sub: "#828997",
     fg_dim: "#5c6370",
@@ -241,7 +291,6 @@ const ROSE_PINE: Palette = Palette {
     bg_base: "#191724",
     bg_surface: "#1f1d2e",
     bg_element: "#26233a",
-    bg_header: "#1f1d2e",
     fg_base: "#e0def4",
     fg_sub: "#908caa",
     fg_dim: "#6e6a86",
@@ -262,7 +311,6 @@ const SOLARIZED_DARK: Palette = Palette {
     bg_base: "#002b36",
     bg_surface: "#073642",
     bg_element: "#073642",
-    bg_header: "#002b36",
     fg_base: "#839496",
     fg_sub: "#93a1a1",
     fg_dim: "#586e75",
@@ -283,7 +331,6 @@ const TOKYO_NIGHT: Palette = Palette {
     bg_base: "#1a1b26",
     bg_surface: "#1f2335",
     bg_element: "#24283b",
-    bg_header: "#1a1b26",
     fg_base: "#c0caf5",
     fg_sub: "#a9b1d6",
     fg_dim: "#565f89",
@@ -304,7 +351,6 @@ const ZENBURN: Palette = Palette {
     bg_base: "#3f3f3f",
     bg_surface: "#4f4f4f",
     bg_element: "#5f5f5f",
-    bg_header: "#4f4f4f",
     fg_base: "#dcdccc",
     fg_sub: "#9faf9f",
     fg_dim: "#7f7f7f",
@@ -321,9 +367,12 @@ const ZENBURN: Palette = Palette {
     stat_info: "#8cd0d3",
 };
 
-/// Every theme, in the order the picker lists them.
+/// Every theme, in the order the picker lists them: System, then the light themes, then the
+/// dark. "System" follows the Mac's appearance (`SYSTEM_LIGHT` in Light mode).
 pub const THEMES: &[(&str, Palette)] = &[
     ("System", SYSTEM),
+    ("Catppuccin Latte", CATPPUCCIN_LATTE),
+    ("Solarized Light", SOLARIZED_LIGHT),
     ("Catppuccin", CATPPUCCIN),
     ("Cyberdream", CYBERDREAM),
     ("Dracula", DRACULA),
@@ -339,7 +388,8 @@ pub const THEMES: &[(&str, Palette)] = &[
     ("Zenburn", ZENBURN),
 ];
 
-pub const DEFAULT_THEME: &str = "Catppuccin";
+/// What a new install shows: it follows the Mac's Light or Dark appearance.
+pub const DEFAULT_THEME: &str = "System";
 
 pub fn theme_index(name: &str) -> Option<usize> {
     THEMES.iter().position(|(n, _)| *n == name)
@@ -349,8 +399,55 @@ pub fn is_theme(name: &str) -> bool {
     theme_index(name).is_some()
 }
 
-/// The semantic colours, resolved to linear colours, plus a few the window
-/// needs that a terminal doesn't (scrim, shadow, hover tints).
+/// Whether a theme has a light background ("System" counts as neither: it follows the Mac).
+pub fn is_light(p: &Palette) -> bool {
+    c(p.bg_base).luminance() > 0.5
+}
+
+/// A status colour darkened (or lightened) just far enough to read at 4.5:1 on the window, the
+/// surface, and a pill of itself tinted over the surface.
+fn status(color: Color, surface: Color, bg: Color) -> Color {
+    let ok = |c: Color| {
+        [surface, bg, surface.mix(c, 0.12)]
+            .iter()
+            .all(|&g| contrast(c, g) >= 4.5)
+    };
+    let extreme = if bg.luminance() > 0.5 {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    };
+    // Toward black or white, not the text colour: that keeps the hue (a blue stays blue).
+    (0..=40)
+        .map(|i| color.mix(extreme, i as f32 / 40.0))
+        .find(|&c| ok(c))
+        .unwrap_or(extreme)
+}
+
+/// WCAG's contrast ratio between two opaque colours.
+fn contrast(a: Color, b: Color) -> f32 {
+    let (la, lb) = (a.luminance(), b.luminance());
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// `color`, moved toward `toward` (then on toward black or white) just far enough to reach
+/// `ratio` against every background.
+fn at_least(color: Color, toward: Color, backgrounds: &[Color], ratio: f32) -> Color {
+    let ok = |c: Color| backgrounds.iter().all(|&b| contrast(c, b) >= ratio);
+    let extreme = if backgrounds[0].luminance() > 0.5 {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    };
+    (0..=20)
+        .map(|i| color.mix(toward, i as f32 / 20.0))
+        .chain((1..=20).map(|i| toward.mix(extreme, i as f32 / 20.0)))
+        .find(|&c| ok(c))
+        .unwrap_or(extreme)
+}
+
+/// The semantic colours the window paints with, resolved from a palette, plus a few a palette
+/// doesn't name (scrim, shadow, hover tints).
 #[derive(Clone, Copy, Debug)]
 pub struct Colors {
     pub background: Color,
@@ -365,24 +462,17 @@ pub struct Colors {
     pub accent: Color,
     pub border_focused: Color,
     pub border: Color,
-    pub list_focused: Color,
-    pub list_selected: Color,
-    pub list_focused_selected: Color,
     pub marker_selected: Color,
-    pub marker_cursor: Color,
-    pub header_bg: Color,
-    pub header_text: Color,
-    pub popup_border: Color,
     pub popup_bg: Color,
     pub progress: Color,
     pub progress_empty: Color,
     pub footer_key: Color,
-    pub footer_text: Color,
-    pub footer_separator: Color,
     pub status_debug: Color,
     pub status_drive: Color,
     pub status_app: Color,
     pub hover: Color,
+    /// A stronger hover, for small controls on a surface.
+    pub hover_strong: Color,
     pub press: Color,
     pub scrim: Color,
     pub shadow: Color,
@@ -393,47 +483,50 @@ fn c(s: &str) -> Color {
 }
 
 impl Colors {
-    pub fn of(name: &str) -> Colors {
-        let p = THEMES
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map_or(CATPPUCCIN, |(_, p)| *p);
+    /// The colours of theme `name`; `dark` is the Mac's appearance, which "System" follows.
+    pub fn of(name: &str, dark: bool) -> Colors {
+        let p = match name {
+            "System" if !dark => SYSTEM_LIGHT,
+            _ => THEMES
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map_or(CATPPUCCIN, |(_, p)| *p),
+        };
         Colors::from_palette(&p)
     }
 
+    /// Resolves a palette. Some palettes' dim text and borders all but vanish on their own
+    /// backgrounds (Solarized's border is its surface colour); those are pushed toward the text
+    /// colour until dim text reads at 3:1 and borders show.
     pub fn from_palette(p: &Palette) -> Colors {
         let fg = c(p.fg_base);
+        let (bg, surface, element) = (c(p.bg_base), c(p.bg_surface), c(p.bg_element));
+        let grounds = [bg, surface];
         Colors {
-            background: c(p.bg_base),
-            surface: c(p.bg_surface),
-            element: c(p.bg_element),
+            background: bg,
+            surface,
+            element,
             text: fg,
-            text_secondary: c(p.fg_sub),
-            text_dim: c(p.fg_dim),
-            error: c(p.stat_error),
-            warning: c(p.stat_warn),
-            success: c(p.stat_success),
-            accent: c(p.item_focus),
+            text_secondary: at_least(c(p.fg_sub), fg, &grounds, 4.5),
+            text_dim: at_least(c(p.fg_dim), fg, &grounds, 4.5),
+            // Status colours are text too ("On drive", counts, errors): readable on the surface and
+            // on their own tinted pills.
+            error: status(c(p.stat_error), surface, bg),
+            warning: status(c(p.stat_warn), surface, bg),
+            success: status(c(p.stat_success), surface, bg),
+            accent: status(c(p.item_focus), surface, bg),
             border_focused: c(p.border_focus),
-            border: c(p.border_base),
-            list_focused: c(p.item_focus),
-            list_selected: c(p.item_select),
-            list_focused_selected: c(p.border_focus),
+            border: at_least(c(p.border_base), fg, &grounds, 1.35),
             marker_selected: c(p.item_marker),
-            marker_cursor: c(p.item_focus),
-            header_bg: c(p.bg_header),
-            header_text: fg,
-            popup_border: c(p.border_focus),
             popup_bg: c(p.bg_surface),
             progress: c(p.progress),
             progress_empty: c(p.bg_element),
             footer_key: c(p.key_bind),
-            footer_text: c(p.fg_dim),
-            footer_separator: c(p.item_select),
             status_debug: c(p.stat_error),
             status_drive: c(p.item_select),
             status_app: c(p.stat_info),
             hover: fg.alpha(0.045),
+            hover_strong: fg.alpha(0.09),
             press: fg.alpha(0.08),
             scrim: Color::BLACK.alpha(0.5),
             shadow: Color::BLACK.alpha(0.45),
@@ -452,7 +545,6 @@ mod tests {
                 p.bg_base,
                 p.bg_surface,
                 p.bg_element,
-                p.bg_header,
                 p.fg_base,
                 p.fg_sub,
                 p.fg_dim,
@@ -472,7 +564,42 @@ mod tests {
             }
             assert_eq!(THEMES.iter().filter(|(n, _)| n == name).count(), 1);
         }
-        assert_eq!(THEMES.len(), 14);
+        assert_eq!(THEMES.len(), 16);
         assert!(is_theme(DEFAULT_THEME));
+    }
+
+    #[test]
+    fn dim_text_and_borders_show_on_every_theme() {
+        for dark in [true, false] {
+            for (name, _) in THEMES {
+                let k = Colors::of(name, dark);
+                for ground in [k.background, k.surface] {
+                    assert!(contrast(k.text_dim, ground) >= 4.5, "{name}: dim text");
+                    for (what, ink) in [
+                        ("success", k.success),
+                        ("warning", k.warning),
+                        ("error", k.error),
+                        ("accent", k.accent),
+                    ] {
+                        assert!(contrast(ink, ground) >= 4.5, "{name}: {what}");
+                        let pill = k.surface.mix(ink, 0.1);
+                        assert!(contrast(ink, pill) >= 4.5, "{name}: {what} on its pill");
+                    }
+                    assert!(
+                        contrast(k.text_secondary, ground) >= 4.5,
+                        "{name}: secondary"
+                    );
+                    assert!(contrast(k.border, ground) >= 1.35, "{name}: border");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn system_follows_the_appearance() {
+        assert!(Colors::of("System", false).background.luminance() > 0.5);
+        assert!(Colors::of("System", true).background.luminance() < 0.1);
+        assert!(is_light(&THEMES[1].1) && is_light(&THEMES[2].1));
+        assert!(!is_light(&CATPPUCCIN));
     }
 }

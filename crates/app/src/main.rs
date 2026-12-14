@@ -8,6 +8,7 @@ mod demo;
 mod icons;
 mod keys;
 mod logic;
+mod menus;
 mod state;
 mod theme;
 mod view;
@@ -17,11 +18,13 @@ mod tests;
 
 use std::sync::Arc;
 
+use std::sync::atomic::AtomicBool;
+
 use castoff_core::{Backend, LiveBackend, Settings, TransferProgress};
 use rune::{AppSpec, Waker};
 
 use crate::demo::{DemoBackend, Timing};
-use crate::state::{AppView, DebugMessage, Level, Pane, State};
+use crate::state::{AppView, DebugMessage, Level, Pane, State, ToastAction};
 use crate::theme::THEMES;
 
 fn flag(name: &str) -> bool {
@@ -67,8 +70,10 @@ pub fn settle(s: &mut State) {
             logic::apply(s, m);
         }
     }
-    // Scene snapshots are taken at once; the periodic drive check would change nothing.
+    // Scene snapshots are taken at once; the periodic drive check would change nothing, and the
+    // logo's launch would be caught mid-sail.
     s.watch_drives = false;
+    s.boat = (state::BoatMove::Rest, 0);
 }
 
 fn with_backend(s: &mut State, b: DemoBackend) {
@@ -150,6 +155,8 @@ const SCENES: &[Scene] = &[
         s.watch_drives = false;
         s.loading_mac = true;
         s.loading_drive = true;
+        s.scanning = true;
+        s.boat = (state::BoatMove::Rest, 0);
     }),
     ("no-drive", |s| {
         let b = DemoBackend::instant();
@@ -187,10 +194,19 @@ const SCENES: &[Scene] = &[
         s.view = AppView::DriveSelection;
         s.scanning = true;
     }),
+    ("no-drive-selected", |s| {
+        settle(s);
+        s.current_drive = None;
+        s.drive_eps.clear();
+        for e in s.mac.iter_mut() {
+            e.on_drive = false;
+        }
+    }),
     ("transfer", |s| {
         settle(s);
         select_some(s, Pane::Mac, &[0, 1, 2, 3, 4]);
-        s.view = AppView::Syncing;
+        s.sync_cancel = Some(Arc::new(AtomicBool::new(false)));
+        s.sync_drive = s.current_drive.clone();
         s.progress = TransferProgress {
             current_file: "Ep. 212 — The Radio Telescope in the Desert.mp3".into(),
             files_done: 2,
@@ -200,12 +216,77 @@ const SCENES: &[Scene] = &[
             speed: 41_900_000.0,
         };
     }),
+    ("search", |s| {
+        settle(s);
+        s.search = rune::TextEdit::new("signal");
+        s.mac_index = 2;
+        select_some(s, Pane::Mac, &[0, 2]);
+    }),
+    ("hide-synced", |s| {
+        settle(s);
+        s.hide_synced = true;
+        select_some(s, Pane::Mac, &[0, 2]);
+    }),
+    ("not-enough-space", |s| {
+        with_backend(s, DemoBackend::instant());
+        settle(s);
+        if let Some(d) = s.current_drive.as_mut() {
+            d.free_space = Some(80 * 1024 * 1024);
+        }
+        select_some(s, Pane::Mac, &[0, 2, 5]);
+    }),
+    ("toast", |s| {
+        settle(s);
+        s.notify(
+            "Copied 3 episodes to WALKMAN",
+            Level::Success,
+            Some(ToastAction::Eject("demo-walkman".into())),
+        );
+    }),
+    ("quit-confirm", |s| {
+        settle(s);
+        select_some(s, Pane::Mac, &[0, 1, 2]);
+        s.sync_cancel = Some(Arc::new(AtomicBool::new(false)));
+        s.sync_drive = s.current_drive.clone();
+        s.progress = TransferProgress {
+            current_file: "Ep. 212 — The Radio Telescope in the Desert.mp3".into(),
+            files_done: 1,
+            total_files: 3,
+            bytes_transferred: 61_400_000,
+            total_bytes: 190_700_000,
+            speed: 38_200_000.0,
+        };
+        s.view = AppView::QuitConfirm;
+    }),
+    ("library-error", |s| {
+        settle(s);
+        s.mac.clear();
+        for e in s.drive_eps.iter_mut() {
+            e.selected = false;
+        }
+        s.mac_error = Some(
+            "Could not read the Podcasts library at ~/Library/Group Containers/243LU875E5.groups.com.apple.podcasts/Documents/MTLibrary.sqlite: unable to open database file. \
+             If macOS blocked access, give this app Full Disk Access in System Settings > Privacy & Security."
+                .into(),
+        );
+    }),
+    ("deleting", |s| {
+        settle(s);
+        select_some(s, Pane::Drive, &[1, 4]);
+        s.doomed = s.selected(Pane::Drive);
+        s.deleting = true;
+    }),
+    ("narrow", |s| {
+        settle(s);
+        s.mac_index = 1;
+        select_some(s, Pane::Mac, &[1, 4]);
+    }),
     ("confirm-delete", |s| {
         settle(s);
         s.focused = Pane::Drive;
         s.drive_index = 1;
         select_some(s, Pane::Drive, &[1, 4]);
-        s.view = AppView::Confirm;
+        logic::ask_delete(s);
     }),
     ("theme-picker", |s| {
         settle(s);
@@ -228,7 +309,7 @@ const SCENES: &[Scene] = &[
     ("debug-mode", |s| {
         settle(s);
         s.debug_enabled = true;
-        s.last_key = Some("Ctrl+t".into());
+        s.last_key = Some("Cmd+,".into());
     }),
     ("theme-gruvbox", |s| theme_scene(s, "Gruvbox")),
     ("theme-nord", |s| theme_scene(s, "Nord")),
@@ -236,6 +317,10 @@ const SCENES: &[Scene] = &[
     ("theme-rose-pine", |s| theme_scene(s, "Rosé Pine")),
     ("theme-system", |s| theme_scene(s, "System")),
     ("theme-zenburn", |s| theme_scene(s, "Zenburn")),
+    ("theme-latte", |s| theme_scene(s, "Catppuccin Latte")),
+    ("theme-solarized-light", |s| {
+        theme_scene(s, "Solarized Light")
+    }),
 ];
 
 pub fn spec() -> AppSpec<State> {
@@ -244,7 +329,7 @@ pub fn spec() -> AppSpec<State> {
         setup: Some(setup),
         poll: Some(logic::poll),
         on_key: Some(keys::on_key),
-        min_size: Some((640.0, 440.0)),
+        min_size: Some((760.0, 480.0)),
         ..AppSpec::new("Castoff", (1180.0, 760.0), init, view::view)
     }
 }
@@ -258,10 +343,10 @@ fn main() {
         println!("castoff v{}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    rune::App::new(spec())
-        .chrome(rune::Chrome {
-            traffic_lights: Some((18.0, 21.0)),
-            ..rune::Chrome::DEFAULT
-        })
-        .run();
+    let app = rune::App::new(spec()).chrome(rune::Chrome {
+        traffic_lights: Some((18.0, 19.0)),
+        ..rune::Chrome::DEFAULT
+    });
+    // The standard Edit menu (its Select All is ⌘A, which reaches the lists) and Window menu.
+    menus::install(app.standard_menus().on_quit_request(keys::quit_request)).run();
 }

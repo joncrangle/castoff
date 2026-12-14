@@ -294,7 +294,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("s.jsonc");
         fs::write(&path, r#"{ "favoriteDrives": ["x", 5, null] }"#).unwrap();
-        assert_eq!(load_settings_from(&path), settings("Catppuccin", &["x"]));
+        assert_eq!(load_settings_from(&path), settings("System", &["x"]));
         fs::write(&path, r#"{ "theme": "Nord" }"#).unwrap();
         assert_eq!(load_settings_from(&path), settings("Nord", &[]));
         fs::write(&path, r#"{ "theme": 4, "favoriteDrives": "x" }"#).unwrap();

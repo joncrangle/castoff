@@ -1,14 +1,16 @@
 //! The real [`Backend`]: a thin layer that points the engine's path-taking functions at this Mac's
 //! Podcasts library, `/Volumes`, and the shared settings file.
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::time::UNIX_EPOCH;
 
 use crate::api::*;
 use crate::drive_scan::scan_drive_episodes;
 use crate::drives::{DriveScanner, FreeSpaceFn, VolumeInfoSource};
-use crate::library::{default_db_path, load_episodes};
+use crate::library::{default_db_path, downloads_signature, load_episodes};
 use crate::settings::{default_settings_path, load_settings_from, save_settings_to};
 use crate::sync_engine::{ExecOptions, delete_files, run_sync};
 
@@ -44,6 +46,8 @@ pub struct LiveBackend {
     db_path: PathBuf,
     exec: ExecOptions,
     scanner: DriveScanner,
+    /// The library files' last modification time and the downloads signature read at it.
+    version: Mutex<(Option<u64>, Option<u64>)>,
 }
 
 impl LiveBackend {
@@ -57,6 +61,7 @@ impl LiveBackend {
             settings_path: config.settings_path,
             db_path: config.db_path,
             exec: config.exec,
+            version: Mutex::new((None, None)),
         }
     }
 }
@@ -101,6 +106,58 @@ impl Backend for LiveBackend {
     fn delete_from_drive(&self, episodes: &[Episode]) -> Result<(), String> {
         delete_files(episodes)
     }
+
+    fn eject_drive(&self, drive: &Drive) -> Result<(), String> {
+        eject(&drive.mount_point, &drive.name)
+    }
+
+    /// Cheap when nothing was written (a file time); otherwise one small query, so the many
+    /// writes Podcasts makes that don't touch downloads don't reload the list.
+    fn library_version(&self) -> Option<u64> {
+        let mtime = library_version(&self.db_path)?;
+        let mut cached = self.version.lock().unwrap_or_else(|e| e.into_inner());
+        if cached.0 != Some(mtime) || cached.1.is_none() {
+            // Unreadable (locked, or no Full Disk Access yet): fall back to the file time, so a
+            // change still triggers a load, which reports the problem.
+            *cached = (
+                Some(mtime),
+                downloads_signature(&self.db_path).or(Some(mtime)),
+            );
+        }
+        cached.1
+    }
+}
+
+/// `diskutil eject`: unmounts every volume on the drive's device and ejects it.
+fn eject(mount_point: &Path, name: &str) -> Result<(), String> {
+    let out = Command::new("diskutil")
+        .arg("eject")
+        .arg(mount_point)
+        .output()
+        .map_err(|e| format!("Could not run diskutil to eject {name}: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let detail = [stderr.trim(), stdout.trim()]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or("unknown error");
+    Err(format!("Could not eject {name}: {detail}"))
+}
+
+/// The newest modification time, in milliseconds, of the library database and its write-ahead
+/// log: Podcasts writes new downloads to the log first, so the main file alone can lag.
+pub(crate) fn library_version(db_path: &Path) -> Option<u64> {
+    let mut wal = db_path.as_os_str().to_owned();
+    wal.push("-wal");
+    [db_path.to_path_buf(), PathBuf::from(wal)]
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok()?.modified().ok())
+        .filter_map(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .max()
 }
 
 #[cfg(test)]
@@ -290,6 +347,19 @@ mod tests {
 
         // The originals never changed.
         assert_eq!(fs::read(&ep1_file).unwrap(), vec![1u8; 3000]);
+    }
+
+    #[test]
+    fn library_version_follows_the_database_and_its_log() {
+        let sb = Sandbox::new();
+        let db = sb.path("MTLibrary.sqlite");
+        assert_eq!(library_version(&db), None, "no library yet");
+        fs::write(&db, b"x").unwrap();
+        let first = library_version(&db).unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(5);
+        let wal = fs::File::create(sb.path("MTLibrary.sqlite-wal")).unwrap();
+        wal.set_modified(later).unwrap();
+        assert!(library_version(&db).unwrap() > first, "a newer log counts");
     }
 
     #[test]

@@ -9,11 +9,33 @@ A native macOS app that copies your downloaded Apple Podcasts episodes to an ext
 
 ## Features
 
-- 🔄 **Sync** selected episodes to an external drive, with live progress and cancel.
+- 🔄 **Sync** selected episodes to an external drive. Progress shows in the window while you keep browsing, and Castoff checks there is room before it starts.
+- 🔎 **Search and filter**: find episodes by title or show, hide what is already on the drive, or select every new episode in one click.
 - 🗑️ **Manage the drive**: see what is already on it and delete what you have finished.
+- ⏏️ **Eject** the drive from the toolbar, or from the notice when a sync finishes.
 - 💾 **Drive detection**: notices drives as they are plugged in, and selects your favourite automatically.
+- 📥 **Stays current**: new downloads in Apple Podcasts show up without a refresh, and your selection survives reloads.
 - 🏷️ **Device-friendly files**: ID3 tags on MP3s and file names that are safe on FAT32/exFAT.
-- 🎨 **14 themes**, keyboard and mouse.
+- 🎨 **16 themes**, light and dark, with **System** following your Mac's appearance; a full menu bar and keyboard shortcuts for everything.
+
+## Using Castoff
+
+Click an episode to select it, and shift-click to select a range. Right-click a row to sync or delete just that episode, select a whole show, or show the file in Finder. Start typing to search. The bar at the bottom shows how much space the drive has and what your selection will use. Every action is also in the menu bar.
+
+| Action | Keys |
+| --- | --- |
+| Move / extend selection | `↑` `↓` / `⇧↑` `⇧↓` |
+| Select / select all / deselect all | `Space` / `⌘A` / `⌘⇧A` |
+| Switch list | `←` `→` |
+| Search / clear search | type, or `⌘F` / `Esc` |
+| Sync selected | `⌘↩` (or `↩` in the library) |
+| Delete selected from drive | `⌘⌫` (or `⌫` in the drive list) |
+| Choose drive / eject | `⌘D` / `⌘E` |
+| Refresh | `⌘R` |
+| Cancel sync | `⌘.` |
+| Theme / activity log | `⌘,` / `⌘L` |
+
+Castoff notices new downloads and drives being plugged in on its own, and asks before quitting mid-sync. If it can't read the Podcasts library, the library list says why and opens the Full Disk Access setting for you.
 
 ## Installation
 
