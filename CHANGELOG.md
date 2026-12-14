@@ -5,7 +5,7 @@
 
 ### Features
 
-* rework Castoff as a native Mac GUI ([#6](https://github.com/joncrangle/castoff/issues/6)) ([a53fcb4](https://github.com/joncrangle/castoff/commit/a53fcb4937315d2ba3e87a80d135cc8429f90a8e))
+* overhaul the Mac app: keyboard and VoiceOver support, safer delete and quit, favourite drives and clearer drive errors ([#6](https://github.com/joncrangle/castoff/issues/6)) ([a53fcb4](https://github.com/joncrangle/castoff/commit/a53fcb4937315d2ba3e87a80d135cc8429f90a8e))
 
 ## 0.1.0 (2026-11-13)
 
