@@ -502,7 +502,16 @@ fn a_rescan_drops_a_drive_that_went_away_and_picks_none_in_its_place() {
     let (mut rt, b) = started();
     b.unplug("demo-walkman");
     cmd(&mut rt, 'd');
-    assert!(rt.state.current_drive.is_none());
+    assert!(
+        rt.state.current_drive.is_some(),
+        "one miss may be a slow drive"
+    );
+    key(&mut rt, Key::Escape);
+    wait(&mut rt, 3.0);
+    assert!(
+        rt.state.current_drive.is_none(),
+        "the watch's miss confirms it"
+    );
     assert!(rt.state.mac.iter().all(|e| !e.on_drive));
     assert_eq!(rt.state.drives.len(), 2);
 }
@@ -987,7 +996,7 @@ fn every_menu_item_builds_and_tracks_what_it_can_do() {
     let cancel = 8;
     let hide_checked = 10;
     let on = crate::menus::states_for_test(&rt.state);
-    assert_eq!(crate::menus::items(&on).len(), 16, "13 items, 3 separators");
+    assert_eq!(crate::menus::items(&on).len(), 17, "14 items, 3 separators");
     assert!(!on[sync] && !on[delete] && !on[cancel] && !on[hide_checked]);
     space(&mut rt);
     click(&mut rt, "hide-synced");
@@ -1282,4 +1291,79 @@ fn a_right_click_on_an_unchecked_row_acts_on_that_row_alone() {
         "{menu:?}"
     );
     rt.resolve_popup(None).unwrap();
+}
+
+#[test]
+fn space_in_the_delete_dialog_cancels_and_command_return_does_nothing() {
+    let (mut rt, b) = started();
+    key(&mut rt, Key::Right);
+    space(&mut rt);
+    key(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.view, AppView::Confirm);
+    wait(&mut rt, 0.6);
+    cmd_key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.view, AppView::Confirm, "⌘↩ is Sync, not yes");
+    space(&mut rt);
+    assert_eq!(
+        rt.state.view,
+        AppView::Normal,
+        "Space presses Cancel, the focused default"
+    );
+    assert_eq!(b.files_on("demo-walkman").len(), 9, "nothing deleted");
+}
+
+#[test]
+fn shift_clicking_a_checkbox_selects_the_range() {
+    let (mut rt, _) = started();
+    click(&mut rt, "mac-row-1/check");
+    let (x, y) = rt.find("mac-row-4/check").unwrap();
+    rt.physical_input(PhysicalInput::Modifiers(Mods::SHIFT));
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+    rt.frame(DT);
+    let picked: Vec<usize> = (0..37).filter(|&i| rt.state.mac[i].selected).collect();
+    assert_eq!(picked, [1, 2, 3, 4]);
+}
+
+#[test]
+fn a_favourite_plugged_in_takes_over_from_another_drive() {
+    let (mut rt, b) = started();
+    let other = rt
+        .state
+        .drives
+        .iter()
+        .find(|d| d.id != "demo-walkman")
+        .cloned()
+        .unwrap();
+    logic::toggle_favorite(&mut rt.state, "demo-walkman");
+    logic::select_drive(&mut rt.state, other.clone());
+    b.unplug("demo-walkman");
+    wait(&mut rt, 5.0);
+    assert_eq!(rt.state.current_drive.as_ref().unwrap().id, other.id);
+    b.plug("demo-walkman");
+    wait(&mut rt, 2.5);
+    assert_eq!(
+        rt.state.current_drive.as_ref().unwrap().id,
+        "demo-walkman",
+        "the favourite is chosen when it's connected"
+    );
+}
+
+#[test]
+fn a_background_error_does_not_cover_the_users() {
+    let (mut rt, _) = started();
+    rt.state.fail(ErrorFrom::User, "3 files failed to copy");
+    let generation = rt.state.drive_generation;
+    let id = rt.state.current_drive.as_ref().unwrap().id.clone();
+    logic::apply(
+        &mut rt.state,
+        Msg::DriveLoaded {
+            drive_id: id,
+            generation,
+            result: Err("Could not read WALKMAN".into()),
+        },
+    );
+    assert_eq!(rt.state.error, "3 files failed to copy");
 }

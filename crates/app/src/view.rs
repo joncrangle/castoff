@@ -1060,7 +1060,7 @@ fn library_error(c: &Colors, err: &str) -> El {
         )
         .key("library-error-detail")
         .w_full()
-        .wrap()
+        .wrap_anywhere()
         .max_lines(4)
         .align(Align::Center)
         .selectable(true),
@@ -1112,6 +1112,9 @@ fn episode_row(
             if tx.press_clicks() < 2 {
                 keys::click_row(s, p, i);
             }
+        })
+        .on_press_with(Mods::SHIFT, move |s: &mut State| {
+            keys::shift_click_row(s, p, i)
         });
     let mut spoken = vec![
         ep.title.clone(),
@@ -1454,7 +1457,19 @@ fn action_bar(s: &State, c: &Colors, width: f32) -> El {
                 .role("status")
                 .label(what.clone())
                 .child(spinner("spinner", c.accent))
-                .child(label(what, ts(12.5, 600.0), c.text)),
+                .child(label(what, ts(12.5, 600.0), c.text))
+                // Waiting on a drive list that may never finish: the wait can be called off.
+                .children(s.eject_pending.then(|| {
+                    button(
+                        c,
+                        "cancel-eject",
+                        "Cancel",
+                        None,
+                        Kind::Quiet,
+                        true,
+                        |s, _| logic::cancel_eject(s),
+                    )
+                })),
         );
     }
     let left = match &s.current_drive {
@@ -1844,6 +1859,8 @@ fn drive_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
             true,
             |s, _| logic::scan_for_drives(s),
         )
+        // Not the menu's first focus: Space and Return choose the highlighted drive.
+        .tab_index(-1)
     };
     let mut p = col()
         .key("drives-panel")
@@ -2228,6 +2245,7 @@ fn confirm(s: &State, c: &Colors) -> El {
                         true,
                         |s, _| keys::close_overlay(s),
                     )
+                    .autofocus()
                     .help_keys(["↩"]),
                 ),
         )
@@ -2303,6 +2321,7 @@ fn quit_confirm(s: &State, c: &Colors) -> El {
                         true,
                         |s, _| keys::close_overlay(s),
                     )
+                    .autofocus()
                     .help_keys(["↩"]),
                 ),
         )

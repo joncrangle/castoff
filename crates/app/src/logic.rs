@@ -267,6 +267,11 @@ pub fn eject(s: &mut State) {
     start_eject(s, drive);
 }
 
+/// Stops waiting to eject (the drive's list never finished loading).
+pub fn cancel_eject(s: &mut State) {
+    s.eject_pending = false;
+}
+
 /// Ejects the drive with id `drive_id` (the one a toast names), current or not.
 pub fn eject_by_id(s: &mut State, drive_id: &str) {
     if s.current_drive.as_ref().is_some_and(|d| d.id == drive_id) {
@@ -459,8 +464,8 @@ pub fn apply(s: &mut State, msg: Msg) {
                         if missed(s, &cur.id) >= MISSES_TO_GO {
                             gone = Some(cur.id);
                         } else {
+                            // The watch looks again on its usual beat.
                             drives.push(cur);
-                            s.next_drive_watch = 0.0;
                         }
                     }
                     sort_favorites_first(s, &mut drives);
@@ -671,6 +676,10 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
             for (file, err) in &failed {
                 s.log(format!("{file}: {err}"), Level::Error);
             }
+            s.last_sync_failed = target
+                .as_ref()
+                .filter(|_| !failed.is_empty())
+                .map(|t| (t.id.clone(), failed.len()));
             if let Some((file, err)) = failed.first() {
                 partial = true;
                 let unplugged = target
@@ -817,19 +826,30 @@ fn watch_answer(s: &mut State, now: Vec<Drive>) {
     for drive in gone {
         unplugged(s, &drive.id);
     }
-    for drive in new {
+    for drive in &new {
         s.drives.push(drive.clone());
-        let mut drives = std::mem::take(&mut s.drives);
-        sort_favorites_first(s, &mut drives);
-        s.drives = drives;
         s.log(
             format!("Drive appeared: {} ({})", drive.name, drive.id),
             Level::Info,
         );
-        // Never switch drives under a running sync, delete or eject.
-        if s.current_drive.is_none() && !s.busy() {
-            select_drive(s, drive);
+    }
+    let mut drives = std::mem::take(&mut s.drives);
+    sort_favorites_first(s, &mut drives);
+    s.drives = drives;
+    // A drive that appears is chosen when none is; a favourite also takes over from a drive
+    // that isn't one, unless that drive has picks. Never under a running sync, delete or eject.
+    let favourite = new.iter().find(|d| s.is_favorite(&d.id)).cloned();
+    let pick = match &s.current_drive {
+        None => favourite.or_else(|| new.first().cloned()),
+        Some(cur) if !s.is_favorite(&cur.id) && !s.drive_eps.iter().any(|e| e.selected) => {
+            favourite
         }
+        Some(_) => None,
+    };
+    if let Some(drive) = pick
+        && !s.busy()
+    {
+        select_drive(s, drive);
     }
     keep_highlight(s, highlighted);
 }
@@ -881,6 +901,17 @@ fn unplugged(s: &mut State, id: &str) {
         format!("Drive disappeared: {} ({})", drive.name, drive.id),
         Level::Info,
     );
+    // A sync to it that just ended with failures: this is why.
+    if let Some((_, n)) = s.last_sync_failed.take().filter(|(d, _)| d == id) {
+        s.fail(
+            ErrorFrom::User,
+            format!(
+                "{} was disconnected, so {} didn’t copy",
+                drive.name,
+                plural(n, "file")
+            ),
+        );
+    }
     let syncing_to = s.sync_drive.as_ref().is_some_and(|d| d.id == id);
     let current = s.current_drive.as_ref().is_some_and(|d| d.id == id);
     if syncing_to {

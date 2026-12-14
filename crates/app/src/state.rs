@@ -281,6 +281,9 @@ pub struct State {
     /// After a sync with failures: the drive, and the ids to deselect once its list shows them
     /// copied.
     pub pending_deselect: Option<(String, Vec<String>)>,
+    /// The last sync's drive and how many files it failed to copy, so a drive found unplugged
+    /// just after can say that's why.
+    pub last_sync_failed: Option<(String, usize)>,
     /// The logo's sailboat: its latest move and how many moves have played. While a sync runs
     /// it bobs along instead.
     pub boat: (BoatMove, u64),
@@ -371,6 +374,7 @@ impl State {
             scan_epoch: 0,
             toast_hover: false,
             pending_deselect: None,
+            last_sync_failed: None,
             boat: (BoatMove::Launch, 0),
             hide_synced: false,
             mac_anchor: None,
@@ -450,8 +454,12 @@ impl State {
         self.syncing() || self.ejecting || self.eject_pending || self.deleting
     }
 
-    /// Shows `e` in the banner.
+    /// Shows `e` in the banner. A background job's error doesn't cover one from something the
+    /// user did (it's in the log either way).
     pub fn fail(&mut self, from: ErrorFrom, e: impl Into<String>) {
+        if from != ErrorFrom::User && self.error_from == ErrorFrom::User && !self.error.is_empty() {
+            return;
+        }
         self.error = e.into();
         self.error_from = from;
     }

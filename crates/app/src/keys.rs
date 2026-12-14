@@ -138,9 +138,10 @@ pub fn command(s: &mut State, c: &str, tx: &mut Tx) -> bool {
         (AppView::Normal | AppView::ThemeSelection, ",") => open_themes(s),
         (AppView::Normal | AppView::Debug, "l") => toggle_debug(s),
         // Too soon after the dialog opened: swallowed, so it stays open.
-        (AppView::Confirm | AppView::QuitConfirm, "delete" | "return") if !fresh => {}
-        (AppView::Confirm, "delete" | "return") => logic::delete_selected(s),
-        (AppView::QuitConfirm, "delete" | "return") => stop_and_quit(s),
+        // Only ⌘⌫ answers yes: ⌘↩ is Sync everywhere else, too easy to press here by habit.
+        (AppView::Confirm | AppView::QuitConfirm, "delete") if !fresh => {}
+        (AppView::Confirm, "delete") => logic::delete_selected(s),
+        (AppView::QuitConfirm, "delete") => stop_and_quit(s),
         (AppView::DriveSelection, "r") => logic::scan_for_drives(s),
         (AppView::Normal, "a") => select_all(s, s.focused),
         (AppView::Normal, "shift-a") => clear_selection(s, s.focused),
@@ -259,7 +260,7 @@ pub fn act(s: &mut State, key: &str, tx: &mut Tx) -> bool {
         AppView::DriveSelection => drive_selection(s, key),
         AppView::Debug => debug(s, key, tx),
         // A destructive or irreversible choice: Return and Escape both take the safe answer;
-        // the other takes ⌘⌫ (or ⌘↩) or a click.
+        // the other takes ⌘⌫ or a click.
         AppView::Confirm | AppView::QuitConfirm => match key {
             "return" | "escape" => {
                 close_overlay(s);

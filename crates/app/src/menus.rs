@@ -48,20 +48,27 @@ fn states(s: &State) -> Vec<bool> {
             .iter()
             .any(|&i| !s.mac[i].on_drive && !s.mac[i].selected);
     let drive_selected = s.drive_eps.iter().any(|e| e.selected);
+    let can_sync = s.can_change_drive() && s.to_copy().next().is_some() && s.shortfall().is_none();
+    let favourite = s
+        .current_drive
+        .as_ref()
+        .is_some_and(|d| s.is_favorite(&d.id));
     vec![
-        normal,                                                 // Find…
-        normal && s.list(s.focused).iter().any(|e| e.selected), // Deselect All
-        normal && new && !s.loading_drive,                      // Select New Episodes
-        normal && s.can_change_drive() && s.to_copy().next().is_some() && s.shortfall().is_none(), // Sync Selected
-        normal && s.can_change_drive() && drive_selected, // Delete Selected…
-        normal && !s.busy(),                              // Refresh
-        normal && !s.busy(),                              // Choose Drive…
-        normal && s.current_drive.is_some() && !s.busy(), // Eject
-        s.syncing(),                                      // Cancel Sync
-        s.hide_synced || s.mac.iter().any(|e| e.on_drive), // Hide Synced (enabled)
-        s.hide_synced,                                    // Hide Synced (checked)
+        normal,                                                      // Find…
+        normal && s.list(s.focused).iter().any(|e| e.selected),      // Deselect All
+        normal && new && !s.loading_drive,                           // Select New Episodes
+        normal && can_sync,                                          // Sync Selected
+        normal && s.can_change_drive() && drive_selected,            // Delete Selected…
+        normal && !s.busy(),                                         // Refresh
+        normal && !s.busy(),                                         // Choose Drive…
+        normal && s.current_drive.is_some() && !s.busy(),            // Eject
+        s.syncing(),                                                 // Cancel Sync
+        s.hide_synced || s.mac.iter().any(|e| e.on_drive),           // Hide Synced (enabled)
+        s.hide_synced,                                               // Hide Synced (checked)
         matches!(s.view, AppView::Normal | AppView::ThemeSelection), // Theme…
-        matches!(s.view, AppView::Normal | AppView::Debug), // Activity Log
+        matches!(s.view, AppView::Normal | AppView::Debug),          // Activity Log
+        normal && s.current_drive.is_some(),                         // Favourite (enabled)
+        favourite,                                                   // Favourite (checked)
     ]
 }
 
@@ -107,6 +114,12 @@ pub fn items(on: &[bool]) -> Vec<MenuItem<State>> {
         item("Eject", "Drive", Some("mod+e"), at(7), |s, tx| {
             chord(s, tx, "e")
         }),
+        item("Favourite Drive", "Drive", None, at(13), |s, _| {
+            if let Some(id) = s.current_drive.as_ref().map(|d| d.id.clone()) {
+                logic::toggle_favorite(s, &id);
+            }
+        })
+        .checked(on.get(14).copied().unwrap_or(false)),
         MenuItem::separator().menu("Drive"),
         item("Cancel Sync", "Drive", Some("mod+."), at(8), |s, tx| {
             chord(s, tx, ".")
