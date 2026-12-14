@@ -99,7 +99,12 @@ pub fn select_drive(s: &mut State, drive: Drive) {
         s.drive_index = 0;
         s.drive_anchor = None;
         s.pending_deselect = None;
+        s.drive_error = None;
         s.recovered(ErrorFrom::Drive);
+        // A delete asked about the old drive's files.
+        if s.view == AppView::Confirm {
+            s.view = AppView::Normal;
+        }
         unmark(&mut s.mac);
     }
     load_drive(s, drive);
@@ -127,6 +132,8 @@ pub fn refresh(s: &mut State) {
         return;
     }
     s.error.clear();
+    // A failure that's still there shows again.
+    s.mac_error = None;
     load_library(s, false);
     match s.current_drive.clone() {
         Some(drive) => load_drive(s, drive),
@@ -140,13 +147,13 @@ pub fn start_sync(s: &mut State, episodes: Vec<Episode>) {
     if episodes.is_empty() {
         return;
     }
-    let Some(drive) = s.current_drive.clone() else {
-        s.notify("Choose a drive to sync to first", Level::Info, None);
-        return;
-    };
-    if !s.can_change_drive() {
+    if let Some(why) = s.why_not_now() {
+        s.notify(why, Level::Info, None);
         return;
     }
+    let Some(drive) = s.current_drive.clone() else {
+        return;
+    };
     // What this sync adds (episodes already there are skipped), against the room left.
     let need: u64 = episodes
         .iter()
@@ -210,7 +217,11 @@ pub fn ask_delete(s: &mut State) {
 
 /// Opens the delete confirmation for `doomed` (the picks, or the one row a right-click named).
 pub fn ask_delete_these(s: &mut State, doomed: Vec<Episode>) {
-    if doomed.is_empty() || !s.can_change_drive() {
+    if doomed.is_empty() {
+        return;
+    }
+    if let Some(why) = s.why_not_now() {
+        s.notify(why, Level::Info, None);
         return;
     }
     // Which have no copy in the library, so are gone for good: a drive episode has one exactly
@@ -225,6 +236,7 @@ pub fn ask_delete_these(s: &mut State, doomed: Vec<Episode>) {
         })
         .count();
     s.doomed = doomed;
+    s.doomed_drive = s.current_drive.clone();
     s.view = AppView::Confirm;
 }
 
@@ -232,7 +244,17 @@ pub fn ask_delete_these(s: &mut State, doomed: Vec<Episode>) {
 pub fn delete_selected(s: &mut State) {
     s.view = AppView::Normal;
     let selected = s.doomed.clone();
-    if selected.is_empty() || !s.can_change_drive() {
+    if selected.is_empty() {
+        return;
+    }
+    // The dialog closes when the drive changes; this is the backstop.
+    let id = |d: &Option<Drive>| d.as_ref().map(|d| d.id.clone());
+    let why = s.why_not_now().or_else(|| {
+        (id(&s.doomed_drive) != id(&s.current_drive))
+            .then(|| "The drive changed, so nothing was deleted".to_string())
+    });
+    if let Some(why) = why {
+        s.notify(why, Level::Info, None);
         return;
     }
     s.deleting = true;
@@ -457,22 +479,15 @@ pub fn apply(s: &mut State, msg: Msg) {
                     }
                     // The current drive missing once may just be slow: it stays until the
                     // next look (soon) misses it too.
-                    let mut gone = None;
+                    // Only the watch counts misses, one per beat, so two quick scans can't
+                    // add up to an unplug.
                     if let Some(cur) = s.current_drive.clone()
                         && !drives.iter().any(|d| d.id == cur.id)
                     {
-                        if missed(s, &cur.id) >= MISSES_TO_GO {
-                            gone = Some(cur.id);
-                        } else {
-                            // The watch looks again on its usual beat.
-                            drives.push(cur);
-                        }
+                        drives.push(cur);
                     }
                     sort_favorites_first(s, &mut drives);
                     s.drives = drives;
-                    if let Some(id) = gone {
-                        unplugged(s, &id);
-                    }
                     keep_highlight(s, highlighted);
                     if reason == ScanReason::Boot && s.current_drive.is_none() {
                         let pick = s
@@ -534,6 +549,7 @@ pub fn apply(s: &mut State, msg: Msg) {
                         Level::Info,
                     );
                     s.recovered(ErrorFrom::Drive);
+                    s.drive_error = None;
                     replace_list(s, Pane::Drive, episodes);
                     remark(s);
                     if let Some((_, ids)) = s
@@ -550,7 +566,8 @@ pub fn apply(s: &mut State, msg: Msg) {
                 }
                 Err(e) => {
                     s.fail(ErrorFrom::Drive, e.clone());
-                    s.log(e, Level::Error);
+                    s.log(e.clone(), Level::Error);
+                    s.drive_error = Some(e);
                     s.drive_eps.clear();
                     s.pending_deselect = None;
                     remark(s);
@@ -656,7 +673,7 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
     let name = target
         .as_ref()
         .map_or_else(|| "the drive".to_string(), |d| d.name.clone());
-    // Eject is offered only while the drive synced to is still the current one.
+    // Eject is offered while the drive synced to is still connected.
     let eject = target
         .as_ref()
         .filter(|t| s.drives.iter().any(|d| d.id == t.id))
@@ -784,6 +801,8 @@ fn drive_gone(s: &mut State, drive_id: &str) {
         s.loading_drive = false;
         s.eject_pending = false;
         s.pending_deselect = None;
+        s.drive_error = None;
+        s.drive_picked = false;
         s.recovered(ErrorFrom::Drive);
         // Drops the answer of a load still in flight.
         s.drive_generation += 1;
@@ -836,19 +855,28 @@ fn watch_answer(s: &mut State, now: Vec<Drive>) {
     let mut drives = std::mem::take(&mut s.drives);
     sort_favorites_first(s, &mut drives);
     s.drives = drives;
-    // A drive that appears is chosen when none is; a favourite also takes over from a drive
-    // that isn't one, unless that drive has picks. Never under a running sync, delete or eject.
+    // A drive that appears is chosen when none is. A favourite also takes over from a drive
+    // that isn't one, but only one picked automatically, with nothing checked and nothing open:
+    // never from under the user. Never under a running sync, delete or eject.
     let favourite = new.iter().find(|d| s.is_favorite(&d.id)).cloned();
+    let idle = s.view == AppView::Normal
+        && !s.mac.iter().any(|e| e.selected)
+        && !s.drive_eps.iter().any(|e| e.selected);
     let pick = match &s.current_drive {
         None => favourite.or_else(|| new.first().cloned()),
-        Some(cur) if !s.is_favorite(&cur.id) && !s.drive_eps.iter().any(|e| e.selected) => {
-            favourite
-        }
+        Some(cur) if !s.is_favorite(&cur.id) && !s.drive_picked && idle => favourite,
         Some(_) => None,
     };
     if let Some(drive) = pick
         && !s.busy()
     {
+        if let Some(from) = s.current_drive.as_ref().map(|d| d.name.clone()) {
+            s.notify(
+                format!("Switched from {from} to {}, your favourite", drive.name),
+                Level::Info,
+                None,
+            );
+        }
         select_drive(s, drive);
     }
     keep_highlight(s, highlighted);

@@ -26,7 +26,7 @@ Click an episode to select it, and shift-click to select a range. Right-click a 
 | --- | --- |
 | Move / extend selection | `↑` `↓` / `⇧↑` `⇧↓` |
 | Select / select all / deselect all | `Space` / `⌘A` / `⌘⇧A` |
-| Switch list | `Tab`, `←` `→` |
+| Switch list | `←` `→` |
 | Search / clear search | type, or `⌘F` / `Esc` |
 | Sync selected | `⌘↩` (or `↩` in the library) |
 | Delete selected from drive | `⌘⌫` (or `⌫` in the drive list) |

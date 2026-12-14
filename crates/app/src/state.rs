@@ -255,6 +255,13 @@ pub struct State {
     /// The episodes the delete dialog asks about, then deletes: fixed when it opens, so a
     /// right-click can name one row and the picks can change while it runs.
     pub doomed: Vec<Episode>,
+    /// The drive `doomed` is on, which the dialog names.
+    pub doomed_drive: Option<Drive>,
+    /// Why the current drive's list couldn't be read (the pane says so in place of the list).
+    pub drive_error: Option<String>,
+    /// The user chose the current drive themselves: a favourite plugged in later doesn't take
+    /// over from it.
+    pub drive_picked: bool,
     /// When the delete or quit dialog opened (`Tx::clock`): its confirm chord is ignored for a
     /// moment, so a held or double-tapped ⌘⌫ can't open and answer it at once.
     pub confirm_at: f64,
@@ -316,7 +323,7 @@ pub struct State {
     pub mac_generation: u64,
     pub sync_cancel: Option<Arc<AtomicBool>>,
     pub last_refresh: f64,
-    /// Rows one page of the focused list holds (Ctrl+U / Ctrl+D), from its laid-out height.
+    /// Rows one page of the focused list holds (Page Up / Page Down), from its laid-out height.
     pub page_rows: usize,
     pub window_size: (f32, f32),
     /// Set by ⌘Q (the window also closes); tests read it.
@@ -362,6 +369,9 @@ impl State {
             keyboard_nav: false,
             deleting: false,
             doomed: Vec::new(),
+            doomed_drive: None,
+            drive_error: None,
+            drive_picked: false,
             confirm_at: f64::NEG_INFINITY,
             drive_generation: 0,
             eject_pending: false,
@@ -473,7 +483,24 @@ impl State {
 
     /// Sync and delete need the drive's list to be current (it decides what's "on drive").
     pub fn can_change_drive(&self) -> bool {
-        self.current_drive.is_some() && !self.busy() && !self.loading_drive
+        self.why_not_now().is_none()
+    }
+
+    /// Why a sync or delete can't start now, as the user should hear it (`None`: it can).
+    pub fn why_not_now(&self) -> Option<String> {
+        let name = |d: &Drive| d.name.clone();
+        let drive = self.current_drive.as_ref();
+        Some(match drive {
+            None => "Choose a drive to sync to first".to_string(),
+            Some(_) if self.syncing() => "Wait for the sync to finish".to_string(),
+            Some(_) if self.deleting => "Wait for the delete to finish".to_string(),
+            Some(_) if self.ejecting || self.eject_pending => {
+                "The drive is being ejected".to_string()
+            }
+            Some(d) if self.loading_drive => format!("Still reading {}…", name(d)),
+            Some(d) if self.drive_error.is_some() => format!("Can’t read {}", name(d)),
+            Some(_) => return None,
+        })
     }
 
     /// The library is loading because the user asked (shown as a spinner).

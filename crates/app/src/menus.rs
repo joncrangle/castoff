@@ -54,21 +54,21 @@ fn states(s: &State) -> Vec<bool> {
         .as_ref()
         .is_some_and(|d| s.is_favorite(&d.id));
     vec![
-        normal,                                                      // Find…
-        normal && s.list(s.focused).iter().any(|e| e.selected),      // Deselect All
-        normal && new && !s.loading_drive,                           // Select New Episodes
-        normal && can_sync,                                          // Sync Selected
-        normal && s.can_change_drive() && drive_selected,            // Delete Selected…
-        normal && !s.busy(),                                         // Refresh
-        normal && !s.busy(),                                         // Choose Drive…
-        normal && s.current_drive.is_some() && !s.busy(),            // Eject
-        s.syncing(),                                                 // Cancel Sync
-        s.hide_synced || s.mac.iter().any(|e| e.on_drive),           // Hide Synced (enabled)
-        s.hide_synced,                                               // Hide Synced (checked)
-        matches!(s.view, AppView::Normal | AppView::ThemeSelection), // Theme…
-        matches!(s.view, AppView::Normal | AppView::Debug),          // Activity Log
-        normal && s.current_drive.is_some(),                         // Favourite (enabled)
-        favourite,                                                   // Favourite (checked)
+        normal,                                                       // Find…
+        normal && s.list(s.focused).iter().any(|e| e.selected),       // Deselect All
+        normal && new && !s.loading_drive && s.drive_error.is_none(), // Select New Episodes
+        normal && can_sync,                                           // Sync Selected
+        normal && s.can_change_drive() && drive_selected,             // Delete Selected…
+        normal && !s.busy(),                                          // Refresh
+        normal && !s.busy(),                                          // Choose Drive…
+        normal && s.current_drive.is_some() && !s.busy(),             // Eject
+        s.syncing(),                                                  // Cancel Sync
+        s.hide_synced || s.mac.iter().any(|e| e.on_drive),            // Hide Synced (enabled)
+        s.hide_synced,                                                // Hide Synced (checked)
+        matches!(s.view, AppView::Normal | AppView::ThemeSelection),  // Theme…
+        matches!(s.view, AppView::Normal | AppView::Debug),           // Activity Log
+        normal && s.current_drive.is_some(),                          // Favourite (enabled)
+        favourite,                                                    // Favourite (checked)
     ]
 }
 

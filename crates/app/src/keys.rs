@@ -129,6 +129,9 @@ pub fn command(s: &mut State, c: &str, tx: &mut Tx) -> bool {
     let before = s.view;
     let fresh = !tx.key_repeat() && tx.clock() - s.confirm_at >= CONFIRM_GRACE;
     match (s.view, c) {
+        (AppView::QuitConfirm, "q") if !fresh => {}
+        // ⌘Q again answers "Stop and Quit".
+        (AppView::QuitConfirm, "q") => stop_and_quit(s),
         (_, "q") => quit(s, tx),
         (AppView::Normal, ".") => logic::cancel_sync(s),
         // ⌘. is Escape over a menu or dialog, as in any Mac app.
@@ -139,9 +142,8 @@ pub fn command(s: &mut State, c: &str, tx: &mut Tx) -> bool {
         (AppView::Normal | AppView::Debug, "l") => toggle_debug(s),
         // Too soon after the dialog opened: swallowed, so it stays open.
         // Only ⌘⌫ answers yes: ⌘↩ is Sync everywhere else, too easy to press here by habit.
-        (AppView::Confirm | AppView::QuitConfirm, "delete") if !fresh => {}
+        (AppView::Confirm, "delete") if !fresh => {}
         (AppView::Confirm, "delete") => logic::delete_selected(s),
-        (AppView::QuitConfirm, "delete") => stop_and_quit(s),
         (AppView::DriveSelection, "r") => logic::scan_for_drives(s),
         (AppView::Normal, "a") => select_all(s, s.focused),
         (AppView::Normal, "shift-a") => clear_selection(s, s.focused),
@@ -589,6 +591,7 @@ pub fn choose_drive(s: &mut State, i: usize) {
     if let Some(drive) = s.drives.get(i).cloned() {
         s.view = AppView::Normal;
         logic::select_drive(s, drive);
+        s.drive_picked = true;
     }
 }
 

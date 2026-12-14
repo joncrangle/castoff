@@ -507,10 +507,10 @@ fn a_rescan_drops_a_drive_that_went_away_and_picks_none_in_its_place() {
         "one miss may be a slow drive"
     );
     key(&mut rt, Key::Escape);
-    wait(&mut rt, 3.0);
+    wait(&mut rt, 5.0);
     assert!(
         rt.state.current_drive.is_none(),
-        "the watch's miss confirms it"
+        "two watch misses confirm it"
     );
     assert!(rt.state.mac.iter().all(|e| !e.on_drive));
     assert_eq!(rt.state.drives.len(), 2);
@@ -1366,4 +1366,84 @@ fn a_background_error_does_not_cover_the_users() {
         },
     );
     assert_eq!(rt.state.error, "3 files failed to copy");
+}
+
+#[test]
+fn a_favourite_does_not_take_over_a_drive_the_user_chose_or_an_open_dialog() {
+    let (mut rt, b) = started();
+    logic::toggle_favorite(&mut rt.state, "demo-walkman");
+    let other = rt
+        .state
+        .drives
+        .iter()
+        .position(|d| d.id != "demo-walkman")
+        .unwrap();
+    let other_id = rt.state.drives[other].id.clone();
+    // Chosen from the drive menu: it stays.
+    keys::choose_drive(&mut rt.state, other);
+    b.unplug("demo-walkman");
+    wait(&mut rt, 5.0);
+    b.plug("demo-walkman");
+    wait(&mut rt, 2.5);
+    assert_eq!(rt.state.current_drive.as_ref().unwrap().id, other_id);
+    // Picked automatically, but with the delete dialog open: it stays too.
+    rt.state.drive_picked = false;
+    b.unplug("demo-walkman");
+    wait(&mut rt, 5.0);
+    assert!(
+        !rt.state.drive_eps.is_empty(),
+        "the other drive has episodes"
+    );
+    click(&mut rt, "drive-row-0");
+    cmd_key(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.view, AppView::Confirm);
+    b.plug("demo-walkman");
+    wait(&mut rt, 2.5);
+    assert_eq!(rt.state.current_drive.as_ref().unwrap().id, other_id);
+    assert_eq!(rt.state.view, AppView::Confirm);
+}
+
+#[test]
+fn an_unreadable_drive_says_so_and_sync_says_why_it_waits() {
+    let (mut rt, _) = started();
+    let generation = rt.state.drive_generation;
+    let id = rt.state.current_drive.as_ref().unwrap().id.clone();
+    logic::apply(
+        &mut rt.state,
+        Msg::DriveLoaded {
+            drive_id: id,
+            generation,
+            result: Err("Input/output error".into()),
+        },
+    );
+    space(&mut rt);
+    assert!(
+        rt.find("drive-error").is_some(),
+        "the pane says it can't read it"
+    );
+    assert!(rt.find("retry-drive").is_some());
+    cmd_key(&mut rt, Key::Enter);
+    assert!(!rt.state.syncing());
+    assert_eq!(
+        rt.state.toast.as_ref().map(|t| t.message.as_str()),
+        Some("Can’t read WALKMAN")
+    );
+    click(&mut rt, "retry-drive");
+    assert!(rt.state.drive_error.is_none(), "reading it again worked");
+    assert!(rt.find("drive-error").is_none());
+}
+
+#[test]
+fn command_q_again_answers_stop_and_quit() {
+    let (mut rt, _) = threaded(40);
+    cmd(&mut rt, 'a');
+    cmd_key(&mut rt, Key::Enter);
+    until(&mut rt, "progress", |s| s.progress.bytes_transferred > 0);
+    cmd(&mut rt, 'q');
+    assert_eq!(rt.state.view, AppView::QuitConfirm);
+    cmd_key(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.view, AppView::QuitConfirm, "⌘⌫ isn't quit");
+    wait(&mut rt, 0.6);
+    cmd(&mut rt, 'q');
+    until(&mut rt, "the quit", |s| s.quit_requested);
 }

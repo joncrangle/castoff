@@ -287,9 +287,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 theme_menu(s, &c, size, cx.system_dark()),
             )
         }
-        AppView::Confirm => root = dialog(root, &c, "confirm", confirm(s, &c)),
-        AppView::Debug => root = dialog(root, &c, "debug", debug_log(s, &c, size)),
-        AppView::QuitConfirm => root = dialog(root, &c, "quit", quit_confirm(s, &c)),
+        AppView::Confirm => root = dialog(root, &c, "confirm", false, confirm(s, &c)),
+        AppView::Debug => root = dialog(root, &c, "debug", true, debug_log(s, &c, size)),
+        AppView::QuitConfirm => root = dialog(root, &c, "quit", false, quit_confirm(s, &c)),
     }
     // Over any dialog, so "Copied" shows while the log is open.
     if let Some(t) = &s.toast {
@@ -772,7 +772,7 @@ fn pane(s: &State, c: &Colors, p: Pane, compact: bool) -> El {
                 "Select new",
                 compact.then_some(&icons::SELECT_NEW),
                 None,
-                has_drive && !s.loading_drive && any_new,
+                has_drive && !s.loading_drive && s.drive_error.is_none() && any_new,
                 "Select every episode that isn't on the drive yet",
                 |s, _| keys::select_new(s),
             ))
@@ -794,6 +794,12 @@ fn pane(s: &State, c: &Colors, p: Pane, compact: bool) -> El {
         && let Some(err) = &s.mac_error
     {
         library_error(c, err)
+    } else if p == Pane::Drive
+        && list.is_empty()
+        && !loading
+        && let (Some(err), Some(d)) = (&s.drive_error, &s.current_drive)
+    {
+        drive_error(c, &d.name, err)
     } else if (loading && list.is_empty() && !(p == Pane::Drive && s.current_drive.is_none()))
         || looking
     {
@@ -1066,6 +1072,54 @@ fn library_error(c: &Colors, err: &str) -> El {
         .selectable(true),
     );
     centered("mac-error", content)
+}
+
+/// Where the drive's list would be when it couldn't be read.
+fn drive_error(c: &Colors, name: &str, err: &str) -> El {
+    let content = col()
+        .w_full()
+        .max_w(420.0)
+        .gap(8.0)
+        .center()
+        .child(icon(&icons::WARNING, 28.0).color(c.warning))
+        .child(
+            label(format!("Can’t read {name}"), ts(14.0, 650.0), c.text)
+                .w_full()
+                .wrap()
+                .align(Align::Center),
+        )
+        .child(
+            label(
+                "Check that it’s plugged in and unlocked, then try again. Syncing waits until it can be read.",
+                ts(12.5, 450.0),
+                c.text_secondary,
+            )
+            .w_full()
+            .wrap()
+            .align(Align::Center),
+        )
+        .child(el().h(4.0))
+        .child(button(
+            c,
+            "retry-drive",
+            "Try Again",
+            Some(&icons::REFRESH),
+            Kind::Secondary,
+            true,
+            |s, tx| {
+                keys::command(s, "r", tx);
+            },
+        ))
+        .child(
+            label(err.to_string(), ts(11.5, 450.0), c.text_dim)
+                .key("drive-error-detail")
+                .w_full()
+                .wrap_anywhere()
+                .max_lines(3)
+                .align(Align::Center)
+                .selectable(true),
+        );
+    centered("drive-error", content)
 }
 
 fn centered(key: &str, content: El) -> El {
@@ -1437,6 +1491,7 @@ fn action_bar(s: &State, c: &Colors, width: f32) -> El {
             .as_ref()
             .map_or("the drive", |d| d.name.as_str());
         let what = if s.deleting {
+            let drive = s.doomed_drive.as_ref().map_or(drive, |d| d.name.as_str());
             format!(
                 "Deleting {} from {drive}…",
                 plural(s.doomed.len(), "episode")
@@ -1768,7 +1823,9 @@ fn popover(root: El, c: &Colors, key: &str, anchor: &str, panel: El) -> El {
 }
 
 /// A dialog over a dimmed window.
-fn dialog(root: El, c: &Colors, key: &str, panel: El) -> El {
+/// A dialog over the window. An alert (`click_outside` false) closes only through its buttons
+/// and keys, as a Mac alert does.
+fn dialog(root: El, c: &Colors, key: &str, click_outside: bool, panel: El) -> El {
     let panel = panel
         .radius(14.0)
         .fill(c.popup_bg)
@@ -1776,7 +1833,7 @@ fn dialog(root: El, c: &Colors, key: &str, panel: El) -> El {
         .shadow(18.0, 48.0, c.shadow)
         .shadow(2.0, 6.0, c.shadow.alpha(0.3))
         .transition(Transition::scale(0.96).combined(Transition::opacity()))
-        .modal_tx(true, close_overlay);
+        .modal_tx(click_outside, close_overlay);
     root.child(
         el().key(format!("{key}-scrim"))
             .absolute(0.0, 0.0)
@@ -2120,8 +2177,9 @@ fn confirm(s: &State, c: &Colors) -> El {
     let doomed = &s.doomed;
     let n = doomed.len();
     let bytes: u64 = doomed.iter().map(|e| e.file_size).sum();
+    // The drive the files are on, whatever is current now.
     let drive = s
-        .current_drive
+        .doomed_drive
         .as_ref()
         .map_or("the drive", |d| d.name.as_str());
     let mut list = col().key("doomed").w_full().gap(4.0);
@@ -2309,7 +2367,7 @@ fn quit_confirm(s: &State, c: &Colors) -> El {
                         true,
                         |s, _| keys::stop_and_quit(s),
                     )
-                    .child(keycap(c, "⌘⌫")),
+                    .child(keycap(c, "⌘Q")),
                 )
                 .child(
                     button(

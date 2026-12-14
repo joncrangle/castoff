@@ -347,5 +347,6 @@ fn main() {
         traffic_lights: Some((18.0, 19.0)),
         ..rune::Chrome::DEFAULT
     });
-    menus::install(app.on_quit_request(keys::quit_request)).run();
+    // The standard Edit menu (its Select All is ⌘A, which reaches the lists) and Window menu.
+    menus::install(app.standard_menus().on_quit_request(keys::quit_request)).run();
 }
