@@ -6,17 +6,22 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use castoff_core::{Backend, Drive, Episode, Settings, SyncOutcome, TransferProgress};
-use rune::Waker;
+use rune::{TextEdit, Waker};
 
 use crate::theme::DEFAULT_THEME;
 
+/// What is open over the main window. A sync is not a view: it runs in the action bar while
+/// the lists stay usable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppView {
     Normal,
+    /// The drive menu, under the toolbar's drive button.
     DriveSelection,
-    Syncing,
+    /// The delete confirmation dialog.
     Confirm,
+    /// The theme menu, under the toolbar's theme button.
     ThemeSelection,
+    /// The activity log dialog.
     Debug,
 }
 
@@ -41,12 +46,32 @@ pub struct DebugMessage {
     pub level: Level,
 }
 
+/// A short message over the action bar that goes away by itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Toast {
+    /// Distinct per toast, so a new one animates in even with the same text.
+    pub id: u64,
+    pub message: String,
+    pub level: Level,
+    /// Clock time it goes away; set by the first `poll` after it appears.
+    pub until: Option<f64>,
+    pub action: Option<ToastAction>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastAction {
+    /// Offered after a sync: eject the drive that was synced to.
+    Eject,
+}
+
 /// What a background job hands back to the UI thread.
 #[derive(Debug)]
 pub enum Msg {
     Settings(Settings),
     MacLoaded {
         generation: u64,
+        /// The library version read just before loading.
+        version: Option<u64>,
         result: Result<Vec<Episode>, String>,
     },
     DrivesScanned {
@@ -59,7 +84,18 @@ pub enum Msg {
     },
     SyncProgress(TransferProgress),
     SyncDone(Result<SyncOutcome, String>),
-    Deleted(Result<(), String>),
+    Deleted {
+        count: usize,
+        bytes: u64,
+        result: Result<(), String>,
+    },
+    Ejected {
+        drive_id: String,
+        name: String,
+        result: Result<(), String>,
+    },
+    /// The library's on-disk version, from the periodic check.
+    LibraryVersion(Option<u64>),
     Saved {
         what: &'static str,
         result: Result<(), String>,
@@ -173,6 +209,25 @@ pub struct State {
     /// `DEBUG=true` or `--debug`: header shows the last key and window size.
     pub debug_enabled: bool,
 
+    /// The toolbar's search field; filters both lists by title and show.
+    pub search: TextEdit,
+    /// The query the cursors were last fitted to, to notice the search changing.
+    pub last_query: String,
+    /// Library list: hide episodes that are already on the drive.
+    pub hide_synced: bool,
+    /// Where a shift-click range starts, per pane (an index into the full list).
+    pub mac_anchor: Option<usize>,
+    pub drive_anchor: Option<usize>,
+    pub toast: Option<Toast>,
+    pub toast_seq: u64,
+    /// Ids of the episodes the running sync copies, so only they are deselected when it ends.
+    pub syncing_ids: Vec<String>,
+    /// An eject is running.
+    pub ejecting: bool,
+    /// The library version the list was loaded at; a newer one reloads it.
+    pub library_version: Option<u64>,
+    pub library_check_in_flight: bool,
+
     /// Startup work has been started (scenes set this to keep their hand-made state).
     pub booted: bool,
     /// Poll `scan_drives` every couple of seconds for drives appearing and disappearing.
@@ -185,7 +240,7 @@ pub struct State {
     /// Rows one page of the focused list holds (Ctrl+U / Ctrl+D), from its laid-out height.
     pub page_rows: usize,
     pub window_size: (f32, f32),
-    /// Set by `q` / Ctrl+C (the window also closes); tests read it.
+    /// Set by ⌘Q (the window also closes); tests read it.
     pub quit_requested: bool,
     /// Scroll the current row of the open list into view on the next poll.
     pub reveal_pending: bool,
@@ -222,6 +277,17 @@ impl State {
             saved_theme: DEFAULT_THEME.into(),
             favorites: Vec::new(),
             debug_enabled: false,
+            search: TextEdit::default(),
+            last_query: String::new(),
+            hide_synced: false,
+            mac_anchor: None,
+            drive_anchor: None,
+            toast: None,
+            toast_seq: 0,
+            syncing_ids: Vec::new(),
+            ejecting: false,
+            library_version: None,
+            library_check_in_flight: false,
             booted: false,
             watch_drives: true,
             next_drive_watch: 0.0,
@@ -249,6 +315,80 @@ impl State {
             let extra = self.debug_messages.len() - 500;
             self.debug_messages.drain(..extra);
         }
+    }
+
+    pub fn notify(
+        &mut self,
+        message: impl Into<String>,
+        level: Level,
+        action: Option<ToastAction>,
+    ) {
+        self.toast_seq += 1;
+        self.toast = Some(Toast {
+            id: self.toast_seq,
+            message: message.into(),
+            level,
+            until: None,
+            action,
+        });
+    }
+
+    pub fn syncing(&self) -> bool {
+        self.sync_cancel.is_some()
+    }
+
+    /// Anything that changes the drive is running: a sync, a delete or an eject.
+    pub fn busy(&self) -> bool {
+        self.syncing() || self.ejecting || (self.loading_drive && self.current_drive.is_some())
+    }
+
+    pub fn query(&self) -> String {
+        self.search.text.trim().to_lowercase()
+    }
+
+    /// Whether `ep` passes the search and the pane's filter.
+    pub fn shows(&self, pane: Pane, ep: &Episode, query: &str) -> bool {
+        if pane == Pane::Mac && self.hide_synced && ep.on_drive {
+            return false;
+        }
+        query.is_empty() || {
+            let hay = format!("{} {}", ep.title, ep.show_name).to_lowercase();
+            query.split_whitespace().all(|w| hay.contains(w))
+        }
+    }
+
+    /// Indices into `list(pane)` of the rows on screen, in order.
+    pub fn visible(&self, pane: Pane) -> Vec<usize> {
+        let query = self.query();
+        self.list(pane)
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| self.shows(pane, e, &query))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    pub fn anchor_mut(&mut self, pane: Pane) -> &mut Option<usize> {
+        match pane {
+            Pane::Mac => &mut self.mac_anchor,
+            Pane::Drive => &mut self.drive_anchor,
+        }
+    }
+
+    /// Selected library episodes that are not on the drive yet: what a sync would copy.
+    pub fn to_copy(&self) -> impl Iterator<Item = &Episode> {
+        self.mac.iter().filter(|e| e.selected && !e.on_drive)
+    }
+
+    pub fn bytes_to_copy(&self) -> u64 {
+        self.to_copy().map(|e| e.file_size).sum()
+    }
+
+    /// The selection needs more room than the drive has (`None` when it fits or is unknown).
+    pub fn shortfall(&self) -> Option<u64> {
+        let free = self.current_drive.as_ref()?.free_space?;
+        let need = self.bytes_to_copy();
+        (need > free).then(|| need - free)
     }
 
     pub fn is_favorite(&self, drive_id: &str) -> bool {

@@ -17,11 +17,13 @@ mod tests;
 
 use std::sync::Arc;
 
+use std::sync::atomic::AtomicBool;
+
 use castoff_core::{Backend, LiveBackend, Settings, TransferProgress};
-use rune::{AppSpec, Waker};
+use rune::{AppSpec, MenuItem, Tx, Waker};
 
 use crate::demo::{DemoBackend, Timing};
-use crate::state::{AppView, DebugMessage, Level, Pane, State};
+use crate::state::{AppView, DebugMessage, Level, Pane, State, ToastAction};
 use crate::theme::THEMES;
 
 fn flag(name: &str) -> bool {
@@ -187,10 +189,18 @@ const SCENES: &[Scene] = &[
         s.view = AppView::DriveSelection;
         s.scanning = true;
     }),
+    ("no-drive-selected", |s| {
+        settle(s);
+        s.current_drive = None;
+        s.drive_eps.clear();
+        for e in s.mac.iter_mut() {
+            e.on_drive = false;
+        }
+    }),
     ("transfer", |s| {
         settle(s);
         select_some(s, Pane::Mac, &[0, 1, 2, 3, 4]);
-        s.view = AppView::Syncing;
+        s.sync_cancel = Some(Arc::new(AtomicBool::new(false)));
         s.progress = TransferProgress {
             current_file: "Ep. 212 — The Radio Telescope in the Desert.mp3".into(),
             files_done: 2,
@@ -199,6 +209,33 @@ const SCENES: &[Scene] = &[
             total_bytes: 318_700_000,
             speed: 41_900_000.0,
         };
+    }),
+    ("search", |s| {
+        settle(s);
+        s.search = rune::TextEdit::new("signal");
+        s.mac_index = 2;
+        select_some(s, Pane::Mac, &[0, 2]);
+    }),
+    ("hide-synced", |s| {
+        settle(s);
+        s.hide_synced = true;
+        select_some(s, Pane::Mac, &[0, 2]);
+    }),
+    ("not-enough-space", |s| {
+        with_backend(s, DemoBackend::instant());
+        settle(s);
+        if let Some(d) = s.current_drive.as_mut() {
+            d.free_space = Some(80 * 1024 * 1024);
+        }
+        select_some(s, Pane::Mac, &[0, 2, 5]);
+    }),
+    ("toast", |s| {
+        settle(s);
+        s.notify(
+            "Copied 3 episodes to WALKMAN",
+            Level::Info,
+            Some(ToastAction::Eject),
+        );
     }),
     ("confirm-delete", |s| {
         settle(s);
@@ -238,6 +275,117 @@ const SCENES: &[Scene] = &[
     ("theme-zenburn", |s| theme_scene(s, "Zenburn")),
 ];
 
+/// A menu item that runs a ⌘ chord's action. Its key equivalent reaches the window first
+/// (`keys_first`), so ⌘A and ⌘⌫ still edit the search field while it has focus, and the item
+/// runs only for a chord nothing else took.
+fn menu(
+    title: &str,
+    menu: &str,
+    action: fn(&mut State, &mut Tx),
+    shortcut: Option<&str>,
+) -> MenuItem<State> {
+    let mut item = MenuItem::new(title, action)
+        .menu(menu)
+        .id(title)
+        .keys_first();
+    if let Some(sc) = shortcut {
+        item = item.key_equivalent(sc.parse().expect("a valid shortcut"));
+    }
+    item
+}
+
+fn menus(app: rune::App<State>) -> rune::App<State> {
+    let items = [
+        menu(
+            "Find…",
+            "Episodes",
+            |s, tx| {
+                keys::command(s, "f", tx);
+            },
+            Some("mod+f"),
+        ),
+        menu(
+            "Select All",
+            "Episodes",
+            |s, tx| {
+                keys::command(s, "a", tx);
+            },
+            Some("mod+a"),
+        ),
+        menu(
+            "Select New Episodes",
+            "Episodes",
+            |s, _| keys::select_new(s),
+            None,
+        ),
+        menu(
+            "Sync Selected",
+            "Episodes",
+            |s, tx| {
+                keys::command(s, "return", tx);
+            },
+            Some("mod+enter"),
+        ),
+        menu(
+            "Delete Selected from Drive…",
+            "Episodes",
+            |s, tx| {
+                keys::command(s, "delete", tx);
+            },
+            Some("mod+backspace"),
+        ),
+        menu(
+            "Refresh",
+            "Episodes",
+            |s, tx| {
+                keys::command(s, "r", tx);
+            },
+            Some("mod+r"),
+        ),
+        menu(
+            "Choose Drive…",
+            "Drive",
+            |s, tx| {
+                keys::command(s, "d", tx);
+            },
+            Some("mod+d"),
+        ),
+        menu(
+            "Eject",
+            "Drive",
+            |s, tx| {
+                keys::command(s, "e", tx);
+            },
+            Some("mod+e"),
+        ),
+        menu(
+            "Cancel Sync",
+            "Drive",
+            |s, tx| {
+                keys::command(s, ".", tx);
+            },
+            Some("mod+."),
+        ),
+        menu(
+            "Theme…",
+            "View",
+            |s, tx| {
+                keys::command(s, ",", tx);
+            },
+            Some("mod+,"),
+        ),
+        menu(
+            "Activity Log",
+            "View",
+            |s, tx| {
+                keys::command(s, "l", tx);
+            },
+            Some("mod+l"),
+        ),
+    ];
+    items.into_iter().fold(app, |app, item| app.menu_item(item))
+}
+
 pub fn spec() -> AppSpec<State> {
     AppSpec {
         scenes: SCENES,
@@ -258,10 +406,9 @@ fn main() {
         println!("castoff v{}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    rune::App::new(spec())
-        .chrome(rune::Chrome {
-            traffic_lights: Some((18.0, 21.0)),
-            ..rune::Chrome::DEFAULT
-        })
-        .run();
+    let app = rune::App::new(spec()).chrome(rune::Chrome {
+        traffic_lights: Some((18.0, 19.0)),
+        ..rune::Chrome::DEFAULT
+    });
+    menus(app).run();
 }

@@ -1,5 +1,4 @@
 //! The contract between the sync engine (this crate) and the UI (`crates/app`).
-//! FROZEN: both sides are built against this file in parallel. Do not change signatures.
 //!
 //! Every `Backend` method blocks and may be slow (SQLite, `diskutil`, file copies), so the UI
 //! calls them off the main thread. Errors are user-facing messages.
@@ -100,6 +99,16 @@ pub trait Backend: Send + Sync + 'static {
 
     /// Removes these drive-side files, then any podcast folders left empty.
     fn delete_from_drive(&self, episodes: &[Episode]) -> Result<(), String>;
+
+    /// Unmounts and ejects the drive so it can be unplugged safely.
+    fn eject_drive(&self, drive: &Drive) -> Result<(), String>;
+
+    /// A value that changes whenever the Podcasts library changes on disk (an episode downloaded
+    /// or removed), so the UI can reload without being asked. Cheap: called every few seconds.
+    /// `None` when it can't tell.
+    fn library_version(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Sets `on_drive` on each Mac episode that has an equivalent in `drive`.

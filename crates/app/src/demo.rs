@@ -146,6 +146,8 @@ struct Data {
     /// Drive id → its files.
     files: HashMap<String, Vec<Episode>>,
     unplugged: Vec<Drive>,
+    /// Bumped whenever `mac` changes, as the real library's modification time would be.
+    library_version: u64,
 }
 
 pub struct DemoBackend {
@@ -263,6 +265,7 @@ impl DemoBackend {
                 drives,
                 files,
                 unplugged: Vec::new(),
+                library_version: 1,
             }),
             timing,
         }
@@ -304,6 +307,18 @@ impl DemoBackend {
             let drive = d.unplugged.remove(i);
             d.drives.push(drive);
         }
+    }
+
+    /// A new episode finishes downloading in Podcasts: it lands at the top of the library.
+    #[cfg_attr(not(test), allow(dead_code, reason = "test hooks"))]
+    pub fn download(&self, title: &str) {
+        let mut d = self.lock();
+        let mut ep = d.mac[0].clone();
+        ep.id = format!("mac-new-{}", d.library_version);
+        ep.title = title.into();
+        ep.published = ep.published.map(|p| p + DAY);
+        d.mac.insert(0, ep);
+        d.library_version += 1;
     }
 
     #[cfg_attr(not(test), allow(dead_code, reason = "test hooks"))]
@@ -451,6 +466,19 @@ impl Backend for DemoBackend {
             }
         }
         Ok(())
+    }
+
+    fn eject_drive(&self, drive: &Drive) -> Result<(), String> {
+        self.wait();
+        if !self.lock().drives.iter().any(|x| x.id == drive.id) {
+            return Err(format!("{} is not mounted", drive.name));
+        }
+        self.unplug(&drive.id);
+        Ok(())
+    }
+
+    fn library_version(&self) -> Option<u64> {
+        Some(self.lock().library_version)
     }
 }
 

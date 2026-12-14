@@ -1,28 +1,35 @@
-//! The window: header, error line, the two episode panes, the footer, and the views that open
-//! over them (drive selector, transfer progress, delete confirmation, theme picker, debug log).
+//! The window: a toolbar (search, drive, eject, refresh, theme, log), an error banner, the two
+//! episode lists, and an action bar that shows the drive's space, the Sync and Delete buttons,
+//! and a running sync's progress. Menus open under their toolbar buttons; deleting and the log
+//! open as dialogs; results come up as toasts over the action bar.
 
 use castoff_core::format::{format_bytes, format_date, format_duration, format_speed};
 use castoff_core::{Drive, Episode};
 use rune::tok::{Family, TextStyle};
 use rune::{
-    Color, Cursor, Cx, El, IntoTextStr, LoopSpec, ScrollSpec, Spring, Transition, Tx, col, el,
-    icon, row, text,
+    Align, Color, Cursor, Cx, El, IntoTextStr, LoopSpec, Mods, PointerPress, PopupItem, PopupMenu,
+    ScrollSpec, Side, Spring, Transition, Tx, col, el, icon, row, text, text_input,
 };
 
 use rune_kit::{ScrollBar, ScrollBarStyle};
 
 use crate::icons;
-use crate::keys::{self, act, click_row, click_selector, hint_action, row_key};
-use crate::state::{AppView, DebugMessage, Level, Pane, State};
+use crate::keys::{self, SEARCH, row_key};
+use crate::logic;
+use crate::state::{AppView, DebugMessage, Level, Pane, State, ToastAction};
 use crate::theme::{Colors, THEMES};
 
 /// Below this width the focused pane takes most of the room.
 const NARROW: f32 = 860.0;
 /// An episode row's height, for paging.
-const ROW_H: f32 = 58.0;
+const ROW_H: f32 = 54.0;
 
 const fn ts(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size, weight)
+}
+
+fn tnum(size: f32, weight: f32) -> TextStyle {
+    TextStyle::new(size, weight).features("'tnum' 1")
 }
 
 fn label(s: impl IntoTextStr, style: TextStyle, color: Color) -> El {
@@ -33,108 +40,12 @@ fn mono(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size, weight).family(Family::SystemMono)
 }
 
-/// A shortcut hint: `key label`, where each `/`-separated part of the key is its own clickable
-/// keycap.
-#[derive(Clone, Copy)]
-pub struct Hint {
-    pub key: &'static str,
-    pub label: &'static str,
-}
-
-const fn hint(key: &'static str, label: &'static str) -> Hint {
-    Hint { key, label }
-}
-
-/// `getFooterShortcuts`.
-fn footer_hints(view: AppView, debug: bool) -> Vec<Vec<Hint>> {
-    match view {
-        AppView::Normal => {
-            let line1 = vec![
-                hint("↑/↓", "navigate"),
-                hint("tab", "switch list"),
-                hint("f", "drives"),
-                hint("r", "refresh"),
-            ];
-            let mut line2 = Vec::new();
-            if debug {
-                line2.push(hint("x", "debug"));
-            }
-            line2.push(hint("ctrl+t", "change theme"));
-            line2.push(hint("q", "quit"));
-            vec![line1, line2]
-        }
-        _ => vec![vec![hint("q", "quit")]],
+fn plural(n: usize, one: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {one}s")
     }
-}
-
-fn keycap(c: &Colors, key_id: String, part: &'static str) -> El {
-    let (name, ctrl) = hint_action(part);
-    el().key(key_id)
-        .px(6.0)
-        .h(20.0)
-        .center()
-        .radius(5.0)
-        .fill(c.element)
-        .border(1.0, c.border.alpha(0.6))
-        .hover(c.footer_key.alpha(0.18))
-        .press(c.footer_key.alpha(0.3))
-        .cursor(Cursor::Pointer)
-        .role("button")
-        .label(part)
-        .on_press(move |s: &mut State, tx: &mut Tx| act(s, &name, ctrl, tx))
-        .child(label(part, mono(11.5, 600.0), c.footer_key).group_color(c.list_focused))
-}
-
-/// One hint: its keycaps then its label. A single-key hint's label presses it too.
-fn hint_el(c: &Colors, scope: &str, h: Hint) -> El {
-    let parts: Vec<&'static str> = h.key.split('/').collect();
-    let mut caps = row().gap(3.0).center_y();
-    for (i, part) in parts.iter().enumerate() {
-        if i > 0 {
-            caps = caps.child(label("/", ts(11.0, 500.0), c.footer_key.alpha(0.7)));
-        }
-        caps = caps.child(keycap(
-            c,
-            format!("{scope}-key-{}-{part}", h.label.replace(' ', "-")),
-            part,
-        ));
-    }
-    let mut r = row()
-        .key(format!("{scope}-hint-{}", h.label.replace(' ', "-")))
-        .gap(6.0)
-        .center_y()
-        .px(4.0)
-        .py(2.0)
-        .radius(6.0)
-        .hover_group()
-        .child(caps)
-        .child(label(h.label, ts(12.0, 450.0), c.footer_text).group_color(c.list_focused));
-    if parts.len() == 1 && !h.key.is_empty() {
-        let (name, ctrl) = hint_action(h.key);
-        r = r
-            .cursor(Cursor::Pointer)
-            .on_press(move |s: &mut State, tx: &mut Tx| act(s, &name, ctrl, tx));
-    }
-    r
-}
-
-fn hints_line(c: &Colors, scope: &str, line: &[Hint]) -> El {
-    let mut r = row().gap(8.0).center().flex_wrap();
-    for (i, h) in line.iter().enumerate() {
-        if i > 0 {
-            r = r.child(label("•", ts(11.0, 600.0), c.footer_separator.alpha(0.8)));
-        }
-        r = r.child(hint_el(c, scope, *h));
-    }
-    r
-}
-
-fn hints_block(c: &Colors, scope: &str, lines: &[Vec<Hint>]) -> El {
-    let mut b = col().key(format!("{scope}-hints")).gap(6.0).center();
-    for line in lines.iter().filter(|l| !l.is_empty()) {
-        b = b.child(hints_line(c, scope, line));
-    }
-    b
 }
 
 /// Three dots breathing in turn.
@@ -152,6 +63,177 @@ fn spinner(key: &str, color: Color) -> El {
     r
 }
 
+// ---------------------------------------------------------------------------------------------
+// Controls
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Primary,
+    Danger,
+    Secondary,
+    Quiet,
+}
+
+/// A text button. A disabled one draws dimmed and does nothing.
+fn button(
+    c: &Colors,
+    key: &str,
+    text_: impl Into<String>,
+    glyph: Option<&'static rune::Icon>,
+    kind: Kind,
+    enabled: bool,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let text_ = text_.into();
+    let (fill, ink, border) = match kind {
+        Kind::Primary => (c.accent, c.background, Color::TRANSPARENT),
+        Kind::Danger => (c.error, c.background, Color::TRANSPARENT),
+        Kind::Secondary => (c.element, c.text, c.border.alpha(0.8)),
+        Kind::Quiet => (Color::TRANSPARENT, c.text_secondary, Color::TRANSPARENT),
+    };
+    let mut b = row()
+        .key(key.to_string())
+        .gap(7.0)
+        .center()
+        .px(if kind == Kind::Quiet { 8.0 } else { 14.0 })
+        .h(32.0)
+        .radius(8.0)
+        .fill(fill)
+        .border(1.0, border)
+        .role("button")
+        .label(text_.clone())
+        .no_window_drag()
+        .disabled(!enabled)
+        .opacity(if enabled { 1.0 } else { 0.45 });
+    if let Some(g) = glyph {
+        b = b.child(icon(g, 14.0).color(ink));
+    }
+    b = b.child(label(text_, ts(13.0, 600.0), ink));
+    if enabled {
+        b = b
+            .hover(if kind == Kind::Quiet {
+                c.hover
+            } else {
+                Color::WHITE.alpha(0.08)
+            })
+            .press(Color::BLACK.alpha(0.14))
+            .cursor(Cursor::Pointer)
+            .on_press(on_press);
+    }
+    b
+}
+
+/// A square toolbar button with a tooltip.
+fn icon_button(
+    c: &Colors,
+    key: &str,
+    glyph: &'static rune::Icon,
+    help: &str,
+    keys_: &[&str],
+    enabled: bool,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let mut b = el()
+        .key(key.to_string())
+        .size(32.0, 32.0)
+        .center()
+        .radius(8.0)
+        .role("button")
+        .label(help.to_string())
+        .help(help.to_string())
+        .help_keys(keys_.iter().copied())
+        .no_window_drag()
+        .disabled(!enabled)
+        .opacity(if enabled { 1.0 } else { 0.4 })
+        .child(icon(glyph, 16.0).color(c.text_secondary));
+    if enabled {
+        b = b
+            .hover(c.hover_strong)
+            .press(c.press)
+            .cursor(Cursor::Pointer)
+            .on_press(on_press);
+    }
+    b
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Off,
+    On,
+    Mixed,
+}
+
+fn checkbox(c: &Colors, key: &str, state: Check) -> El {
+    let on = state != Check::Off;
+    let b = el()
+        .key(key.to_string())
+        .size(18.0, 18.0)
+        .radius(5.0)
+        .center()
+        .fill(if on { c.accent } else { Color::TRANSPARENT })
+        .border(1.5, if on { c.accent } else { c.text_dim.alpha(0.7) })
+        .cursor(Cursor::Pointer)
+        .role("checkbox")
+        .checked(state == Check::On);
+    match state {
+        Check::On => b.child(icon(&icons::CHECK, 13.0).color(c.background)),
+        Check::Mixed => b.child(icon(&icons::MINUS, 13.0).color(c.background)),
+        Check::Off => b.hover(c.accent.alpha(0.18)),
+    }
+}
+
+/// A small on/off pill in a pane header.
+fn chip(
+    c: &Colors,
+    key: &str,
+    text_: &str,
+    on: bool,
+    enabled: bool,
+    help: &str,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let ink = if on { c.accent } else { c.text_secondary };
+    let mut b = row()
+        .key(key.to_string())
+        .gap(5.0)
+        .center_y()
+        .px(10.0)
+        .h(26.0)
+        .radius(13.0)
+        .fill(if on {
+            c.accent.alpha(0.16)
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(1.0, if on { c.accent.alpha(0.5) } else { c.border })
+        .role("button")
+        .label(text_.to_string())
+        .help(help.to_string())
+        .disabled(!enabled)
+        .opacity(if enabled { 1.0 } else { 0.45 });
+    if on {
+        b = b.child(icon(&icons::CHECK, 12.0).color(ink));
+    }
+    b = b.child(label(text_.to_string(), ts(12.0, 550.0), ink));
+    if enabled {
+        b = b
+            .hover(c.hover_strong)
+            .press(c.press)
+            .cursor(Cursor::Pointer)
+            .on_press(on_press);
+    }
+    b
+}
+
+fn scroll_bar_style(c: &Colors) -> ScrollBarStyle {
+    ScrollBarStyle::neutral(true)
+        .thumb(c.text_dim)
+        .thumb_hover(c.text_secondary)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The window
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let c = Colors::of(&s.theme);
     let size = cx
@@ -164,153 +246,285 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(c.background)
-        .child(header(s, &c, size, inset));
+        .child(toolbar(s, &c, size, inset));
     if !s.error.is_empty() {
-        root = root.child(error_line(s, &c));
+        root = root.child(error_banner(s, &c));
     }
-    root = root.child(panes(s, &c, size.0)).child(
-        col()
-            .key("footer")
-            .w_full()
-            .pt(10.0)
-            .pb(14.0)
-            .px(16.0)
-            .child(hints_block(
-                &c,
-                "footer",
-                &footer_hints(s.view, s.debug_enabled),
-            )),
-    );
+    root = root
+        .child(panes(s, &c, size.0))
+        .child(action_bar(s, &c, size.0));
+    if let Some(t) = &s.toast {
+        root = root.child(toast(&c, t));
+    }
     match s.view {
         AppView::Normal => {}
         AppView::DriveSelection => {
-            root = overlay(root, &c, "drives", drive_selector(s, &c, size), true)
+            root = popover(root, &c, "drives", "drive-button", drive_menu(s, &c, size))
         }
-        AppView::Syncing => root = overlay(root, &c, "transfer", transfer(s, &c), false),
-        AppView::Confirm => root = overlay(root, &c, "confirm", confirm(s, &c), true),
         AppView::ThemeSelection => {
-            root = overlay(root, &c, "themes", theme_picker(s, &c, size), true)
+            root = popover(root, &c, "themes", "theme-button", theme_menu(s, &c, size))
         }
-        AppView::Debug => root = overlay(root, &c, "debug", debug_log(s, &c, size), true),
+        AppView::Confirm => root = dialog(root, &c, "confirm", confirm(s, &c)),
+        AppView::Debug => root = dialog(root, &c, "debug", debug_log(s, &c, size)),
     }
     root
 }
 
-fn header(s: &State, c: &Colors, size: (f32, f32), inset: f32) -> El {
-    let lead = if inset > 0.0 { inset + 18.0 } else { 20.0 };
-    let mut left = col()
-        .key("header-left")
-        .grow(1.0)
-        .min_w(0.0)
+fn toolbar(s: &State, c: &Colors, size: (f32, f32), inset: f32) -> El {
+    let lead = if inset > 0.0 { inset + 14.0 } else { 18.0 };
+    let mut left = row()
+        .key("toolbar-left")
         .pl(lead)
-        .gap(2.0)
-        .justify_center();
+        .gap(10.0)
+        .center_y()
+        .child(
+            row()
+                .key("logo")
+                .gap(8.0)
+                .center_y()
+                .child(
+                    el().size(24.0, 24.0)
+                        .radius(7.0)
+                        .center()
+                        .gradient(c.status_app, c.accent)
+                        .child(icon(&icons::SAILBOAT, 15.0).color(c.background)),
+                )
+                .child(label("Castoff", ts(16.0, 720.0).tracking(-0.2), c.text)),
+        );
     if s.debug_enabled {
-        left = left
-            .cursor(Cursor::Pointer)
-            .on_press(|s: &mut State, tx: &mut Tx| act(s, "f1", false, tx))
-            .child(label(
-                "DEBUG MODE",
-                ts(11.0, 700.0).tracking(0.6),
-                c.status_debug,
-            ))
-            .child(
-                label(
+        left = left.child(
+            col()
+                .key("debug-info")
+                .gap(1.0)
+                .cursor(Cursor::Pointer)
+                .on_press(|s: &mut State| keys::open_debug(s))
+                .child(label(
+                    "DEBUG MODE",
+                    ts(10.0, 700.0).tracking(0.6),
+                    c.status_debug,
+                ))
+                .child(label(
                     format!(
-                        "Key: {}  ·  Size: {}×{}",
+                        "{}  ·  {}×{}",
                         s.last_key.as_deref().unwrap_or("—"),
                         size.0.round(),
                         size.1.round()
                     ),
-                    mono(11.0, 500.0),
+                    mono(10.0, 500.0),
                     c.status_debug.alpha(0.85),
-                )
-                .truncate(),
-            );
+                )),
+        );
     }
 
-    let logo = row()
-        .key("logo")
-        .gap(8.0)
-        .center_y()
-        .child(
-            el().size(26.0, 26.0)
-                .radius(7.0)
-                .center()
-                .gradient(c.status_app, c.accent)
-                .child(icon(&icons::SAILBOAT, 16.0).color(c.background)),
-        )
-        .child(label(
-            "Castoff",
-            ts(20.0, 760.0).tracking(-0.2),
-            c.status_app,
-        ));
-
-    let drive_text = match &s.current_drive {
-        Some(d) => format!("Drive: {} › podcasts", d.name),
-        None => "No drives detected".to_string(),
-    };
-    let chip = row()
-        .key("drive-chip")
-        .gap(7.0)
-        .center_y()
-        .px(10.0)
-        .h(30.0)
-        .radius(8.0)
-        .min_w(0.0)
-        .border(1.0, c.border.alpha(0.7))
-        .hover(c.hover)
-        .press(c.press)
-        .cursor(Cursor::Pointer)
-        .role("button")
-        .label("Choose drive")
-        .no_window_drag()
-        .on_press(|s: &mut State, tx: &mut Tx| act(s, "f", false, tx))
-        .child(icon(&icons::DRIVE, 15.0).color(c.status_drive))
-        .child(label(drive_text, ts(12.5, 550.0), c.status_drive).truncate());
-    // No `min_w(0)`: the chip keeps its width in a narrow window and the title moves left of
-    // centre to make room, instead of sliding under it.
+    let busy = s.busy();
+    let refreshing = s.loading_mac || s.loading_drive;
     let right = row()
-        .key("header-right")
-        .grow(1.0)
-        .pr(16.0)
-        .justify_end()
+        .key("toolbar-right")
+        .pr(14.0)
+        .gap(4.0)
         .center_y()
-        .child(chip);
+        .child(drive_button(s, c))
+        .child(icon_button(
+            c,
+            "eject-button",
+            &icons::EJECT,
+            "Eject drive",
+            &["⌘", "E"],
+            s.current_drive.is_some() && !busy,
+            |s, _| logic::eject(s),
+        ))
+        .child(el().w(1.0).h(18.0).mx(4.0).fill(c.border))
+        .child(if refreshing {
+            el().key("refresh-button")
+                .size(32.0, 32.0)
+                .center()
+                .label("Refreshing")
+                .child(spinner("spinner", c.text_secondary))
+        } else {
+            icon_button(
+                c,
+                "refresh-button",
+                &icons::REFRESH,
+                "Refresh",
+                &["⌘", "R"],
+                !s.syncing(),
+                |s, tx| {
+                    keys::command(s, "r", tx);
+                },
+            )
+        })
+        .child(icon_button(
+            c,
+            "theme-button",
+            &icons::PALETTE,
+            "Theme",
+            &["⌘", ","],
+            true,
+            |s, _| keys::open_themes(s),
+        ))
+        .child(icon_button(
+            c,
+            "log-button",
+            &icons::LOG,
+            "Activity log",
+            &["⌘", "L"],
+            true,
+            |s, _| keys::open_debug(s),
+        ));
 
     row()
         .key("header")
         .w_full()
-        .h(56.0)
+        .h(52.0)
         .center_y()
-        .gap(12.0)
+        .gap(16.0)
         .window_drag()
         .child(left)
-        .child(logo)
+        .child(
+            row()
+                .key("toolbar-middle")
+                .grow(1.0)
+                .min_w(0.0)
+                .justify_center()
+                .child(search_field(s, c)),
+        )
         .child(right)
 }
 
-fn error_line(s: &State, c: &Colors) -> El {
+fn search_field(s: &State, c: &Colors) -> El {
+    let mut field = row()
+        .key("search")
+        .w_full()
+        .max_w(380.0)
+        .min_w(120.0)
+        .h(32.0)
+        .px(10.0)
+        .gap(7.0)
+        .center_y()
+        .radius(8.0)
+        .fill(c.element.alpha(0.7))
+        .border(1.0, c.border.alpha(0.7))
+        .focus_within_ring(2.0, 1.0, c.accent.alpha(0.6))
+        .no_window_drag()
+        .role("search")
+        .child(icon(&icons::SEARCH, 14.0).color(c.text_dim))
+        .child(
+            text_input(&s.search, ts(13.0, 450.0))
+                .key(SEARCH)
+                .single_line()
+                .grow(1.0)
+                .min_w(0.0)
+                .color(c.text)
+                .caret(c.accent, c.accent.alpha(0.3))
+                .placeholder("Search episodes and shows", c.text_dim)
+                .label("Search episodes")
+                .on_edit(|s: &mut State| &mut s.search)
+                .on_input_key(keys::search_key),
+        );
+    if !s.search.text.is_empty() {
+        field = field.child(
+            el().key("search-clear")
+                .size(18.0, 18.0)
+                .radius(9.0)
+                .center()
+                .fill(c.text_dim.alpha(0.35))
+                .hover(c.text_dim.alpha(0.55))
+                .cursor(Cursor::Pointer)
+                .role("button")
+                .label("Clear search")
+                .on_press(|s: &mut State| keys::clear_search(s))
+                .child(icon(&icons::CLOSE, 11.0).color(c.background)),
+        );
+    }
+    field
+}
+
+fn drive_button(s: &State, c: &Colors) -> El {
+    let (name, color) = match &s.current_drive {
+        Some(d) => (d.name.clone(), c.text),
+        None if s.drives.is_empty() => ("No drive".to_string(), c.text_dim),
+        None => ("Choose drive".to_string(), c.text_secondary),
+    };
+    let open = s.view == AppView::DriveSelection;
+    let mut b = row()
+        .key("drive-button")
+        .gap(7.0)
+        .center_y()
+        .pl(10.0)
+        .pr(7.0)
+        .h(32.0)
+        .max_w(240.0)
+        .radius(8.0)
+        .fill(if open { c.hover_strong } else { c.element })
+        .border(1.0, c.border.alpha(0.8))
+        .role("button")
+        .label("Choose drive")
+        .help("Choose a drive")
+        .help_keys(["F"])
+        .no_window_drag()
+        .child(icon(&icons::DRIVE, 15.0).color(c.status_drive))
+        .child(label(name, ts(13.0, 600.0), color).truncate())
+        .child(icon(&icons::CHEVRON_DOWN, 13.0).color(c.text_dim));
+    if !s.syncing() {
+        b = b
+            .hover(c.hover_strong)
+            .press(c.press)
+            .cursor(Cursor::Pointer)
+            .on_press(|s: &mut State| keys::open_drives(s));
+    } else {
+        b = b.disabled(true);
+    }
+    b
+}
+
+fn error_banner(s: &State, c: &Colors) -> El {
     row()
         .key("error")
         .mx(16.0)
-        .mb(8.0)
-        .px(12.0)
-        .py(8.0)
+        .mb(10.0)
+        .pl(12.0)
+        .pr(6.0)
+        .py(6.0)
         .gap(8.0)
         .center_y()
         .radius(8.0)
         .fill(c.error.alpha(0.12))
         .border(1.0, c.error.alpha(0.35))
+        .role("alert")
         .transition(Transition::opacity())
         .child(icon(&icons::WARNING, 15.0).color(c.error))
         .child(
             label(s.error.clone(), ts(12.5, 500.0), c.error)
                 .grow(1.0)
                 .min_w(0.0)
-                .truncate(),
+                .truncate()
+                .help_when_truncated(s.error.clone()),
+        )
+        .child(button(
+            c,
+            "error-log",
+            "Show log",
+            None,
+            Kind::Quiet,
+            true,
+            |s, _| keys::open_debug(s),
+        ))
+        .child(
+            el().key("error-close")
+                .size(24.0, 24.0)
+                .radius(6.0)
+                .center()
+                .hover(c.error.alpha(0.15))
+                .cursor(Cursor::Pointer)
+                .role("button")
+                .label("Dismiss")
+                .on_press(|s: &mut State| s.error.clear())
+                .child(icon(&icons::CLOSE, 13.0).color(c.error)),
         )
 }
+
+// ---------------------------------------------------------------------------------------------
+// The lists
 
 fn panes(s: &State, c: &Colors, width: f32) -> El {
     let (mac_grow, drive_grow) = if width <= NARROW {
@@ -335,114 +549,152 @@ fn panes(s: &State, c: &Colors, width: f32) -> El {
 
 fn pane(s: &State, c: &Colors, p: Pane) -> El {
     let focused = s.focused == p;
-    let (key, title, glyph) = match p {
-        Pane::Mac => ("mac", "Apple Podcasts", &icons::LAPTOP),
-        Pane::Drive => ("drive", "Drive Podcasts", &icons::DRIVE),
+    let key = match p {
+        Pane::Mac => "mac",
+        Pane::Drive => "drive",
+    };
+    let (title, glyph) = match p {
+        Pane::Mac => ("Apple Podcasts".to_string(), &icons::LAPTOP),
+        Pane::Drive => (
+            s.current_drive
+                .as_ref()
+                .map_or_else(|| "Drive".to_string(), |d| d.name.clone()),
+            &icons::DRIVE,
+        ),
     };
     let list = s.list(p);
+    let visible = s.visible(p);
     let loading = match p {
         Pane::Mac => s.loading_mac,
         Pane::Drive => s.loading_drive,
     };
     let selected = list.iter().filter(|e| e.selected).count();
-    let mut counts = if loading {
-        String::new()
+    let shown_selected = visible.iter().filter(|&&i| list[i].selected).count();
+
+    let mut counts = if visible.len() == list.len() {
+        plural(list.len(), "episode")
     } else {
-        format!("{} episodes", list.len())
+        format!("{} of {}", visible.len(), plural(list.len(), "episode"))
     };
     if selected > 0 {
-        counts = format!("{counts} · {selected} selected");
+        let bytes: u64 = list
+            .iter()
+            .filter(|e| e.selected)
+            .map(|e| e.file_size)
+            .sum();
+        counts = format!("{counts} · {selected} selected ({})", format_bytes(bytes));
+    }
+    if p == Pane::Drive && s.current_drive.is_none() {
+        counts = "Not connected".into();
     }
 
-    let head = row()
+    let all_state = if shown_selected == 0 {
+        Check::Off
+    } else if shown_selected == visible.len() {
+        Check::On
+    } else {
+        Check::Mixed
+    };
+    let can_select = !visible.is_empty();
+    let mut all = checkbox(c, "select-all", all_state)
+        .label("Select all")
+        .help(if all_state == Check::On {
+            "Deselect all"
+        } else {
+            "Select all"
+        })
+        .help_keys(["⌘", "A"]);
+    if can_select {
+        all = all.on_press(move |s: &mut State| {
+            s.focused = p;
+            keys::toggle_all(s, p);
+        });
+    } else {
+        all = all.opacity(0.35).disabled(true);
+    }
+
+    let mut head = row()
         .key("head")
         .w_full()
-        .h(46.0)
-        .px(14.0)
-        .gap(8.0)
+        .h(50.0)
+        .pl(14.0)
+        .pr(10.0)
+        .gap(12.0)
         .center_y()
+        .child(all)
+        .child(icon(glyph, 15.0).color(c.text_secondary))
         .child(
-            row()
+            col()
                 .key("title")
-                .gap(6.0)
-                .center_y()
-                .px(9.0)
-                .h(24.0)
+                .grow(1.0)
                 .min_w(0.0)
-                .radius(6.0)
-                .fill(c.header_bg)
-                .child(icon(glyph, 14.0).color(c.header_text))
+                .gap(1.0)
                 .child(
-                    label(title, ts(12.5, 650.0), c.header_text)
+                    label(title.clone(), ts(13.5, 650.0), c.text)
                         .min_w(0.0)
                         .truncate(),
+                )
+                .child(
+                    label(
+                        counts,
+                        tnum(11.5, 500.0),
+                        if selected > 0 { c.accent } else { c.text_dim },
+                    )
+                    .key("counts")
+                    .min_w(0.0)
+                    .truncate(),
                 ),
-        )
-        .child(
-            label(
-                counts,
-                ts(12.0, 500.0).features("'tnum' 1"),
-                if selected > 0 {
-                    c.marker_selected
-                } else {
-                    c.text_dim
-                },
-            )
-            .key("counts")
-            .grow(1.0)
-            .min_w(0.0)
-            .align(rune::Align::End)
-            .truncate(),
         );
+    if p == Pane::Mac {
+        let has_drive = s.current_drive.is_some();
+        let any_new = visible
+            .iter()
+            .any(|&i| !list[i].on_drive && !list[i].selected);
+        head = head
+            .child(chip(
+                c,
+                "select-new",
+                "Select new",
+                false,
+                has_drive && any_new,
+                "Select every episode that isn't on the drive yet",
+                |s, _| keys::select_new(s),
+            ))
+            .child(chip(
+                c,
+                "hide-synced",
+                "Hide synced",
+                s.hide_synced,
+                has_drive,
+                "Hide episodes that are already on the drive",
+                |s, _| s.hide_synced = !s.hide_synced,
+            ));
+    }
 
-    let body = if loading {
+    let body = if loading && list.is_empty() {
         centered(
             &format!("{key}-loading"),
             col()
                 .gap(12.0)
                 .center()
                 .child(spinner("spinner", c.accent))
-                .child(label("Loading...", ts(13.0, 500.0), c.text)),
+                .child(label("Loading...", ts(13.0, 500.0), c.text_secondary)),
         )
-    } else if list.is_empty() {
-        let hint = match p {
-            Pane::Mac => "Download episodes in Apple Podcasts, then press r to refresh.",
-            Pane::Drive if s.current_drive.is_none() => "No drive selected. Press f to choose one.",
-            Pane::Drive => "Select episodes on the left and press s to sync them here.",
-        };
-        centered(
-            &format!("{key}-empty"),
-            // Full width, so the lines wrap inside a narrow pane instead of running past it.
-            col()
-                .w_full()
-                .gap(6.0)
-                .center()
-                .child(icon(glyph, 26.0).color(c.text_dim))
-                .child(
-                    label("No podcasts found", ts(13.5, 600.0), c.text)
-                        .w_full()
-                        .wrap()
-                        .align(rune::Align::Center),
-                )
-                .child(
-                    label(hint, ts(12.0, 450.0), c.text_secondary)
-                        .w_full()
-                        .wrap()
-                        .align(rune::Align::Center),
-                ),
-        )
+    } else if visible.is_empty() {
+        empty_state(s, c, p, key, glyph, list.is_empty())
     } else {
         // Rows lay out at once: text re-truncates for the final width immediately, so a row that
         // glided there on the pane's spring would run its title over the size column on the way.
         let mut rows = col()
             .key(format!("{key}-rows"))
             .w_full()
-            .px(8.0)
+            .px(6.0)
             .py(6.0)
+            .gap(2.0)
             .motion(Spring::NONE);
         let cursor = s.index(p);
-        for (i, ep) in list.iter().enumerate() {
-            rows = rows.child(episode_row(c, p, i, ep, focused && i == cursor, focused));
+        for &i in &visible {
+            rows = rows.child(episode_row(s, c, p, i, &list[i], focused && i == cursor));
         }
         col()
             .key(format!("{key}-scroll"))
@@ -456,38 +708,12 @@ fn pane(s: &State, c: &Colors, p: Pane) -> El {
             .scroll_margin(8.0)
             .on_layout(move |s: &mut State, r: [f32; 4]| {
                 if s.focused == p {
-                    s.page_rows = ((r[3] / ROW_H).floor() as usize).max(1);
+                    s.page_rows = ((r[3] / (ROW_H + 2.0)).floor() as usize).max(1);
                 }
             })
             .child(rows)
             .scroll_bar_styled(scroll_bar_style(c))
     };
-
-    let hints = match p {
-        Pane::Mac => [
-            hint("space", "select"),
-            hint("a", "all"),
-            hint("esc", "deselect"),
-            hint("s", "sync"),
-        ],
-        Pane::Drive => [
-            hint("space", "select"),
-            hint("a", "all"),
-            hint("esc", "deselect"),
-            hint("d", "delete"),
-        ],
-    };
-    let mut foot = col()
-        .key("pane-foot")
-        .w_full()
-        .h(40.0)
-        .center()
-        .motion(Spring::NONE)
-        .opacity(if focused { 1.0 } else { 0.0 })
-        .child(hints_line(c, key, &hints));
-    if !focused {
-        foot = foot.inert();
-    }
 
     col()
         .key(format!("pane-{key}"))
@@ -496,12 +722,14 @@ fn pane(s: &State, c: &Colors, p: Pane) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .radius(12.0)
-        .fill(if focused { c.surface } else { c.background })
-        .border(1.0, if focused { c.border_focused } else { c.border })
-        .shadow(
-            if focused { 6.0 } else { 0.0 },
-            if focused { 22.0 } else { 0.0 },
-            c.shadow.alpha(if focused { 0.28 } else { 0.0 }),
+        .fill(c.surface)
+        .border(
+            1.0,
+            if focused {
+                c.border_focused.alpha(0.55)
+            } else {
+                c.border.alpha(0.8)
+            },
         )
         .motion(Spring::new(0.32, 0.0))
         .on_press(move |s: &mut State| {
@@ -512,7 +740,101 @@ fn pane(s: &State, c: &Colors, p: Pane) -> El {
         .child(head)
         .child(el().key("rule").w_full().h(1.0).fill(c.border.alpha(0.6)))
         .child(body)
-        .child(foot)
+}
+
+fn empty_state(
+    s: &State,
+    c: &Colors,
+    p: Pane,
+    key: &str,
+    glyph: &'static rune::Icon,
+    none_at_all: bool,
+) -> El {
+    let drive_name = s.current_drive.as_ref().map(|d| d.name.clone());
+    let query = s.search.text.trim().to_string();
+    let (heading, hint, action): (String, String, Option<El>) = if !none_at_all {
+        if !query.is_empty() {
+            (
+                "No matches".into(),
+                format!("Nothing here matches “{query}”."),
+                Some(button(
+                    c,
+                    "clear-search",
+                    "Clear search",
+                    None,
+                    Kind::Secondary,
+                    true,
+                    |s, _| keys::clear_search(s),
+                )),
+            )
+        } else {
+            (
+                format!("Everything is on {}", drive_name.unwrap_or_default()),
+                "Every downloaded episode is already on the drive.".into(),
+                Some(button(
+                    c,
+                    "show-synced",
+                    "Show all",
+                    None,
+                    Kind::Secondary,
+                    true,
+                    |s, _| s.hide_synced = false,
+                )),
+            )
+        }
+    } else {
+        match p {
+            Pane::Mac => (
+                "No downloaded episodes".into(),
+                "Download episodes in Apple Podcasts. They show up here on their own.".into(),
+                None,
+            ),
+            Pane::Drive if s.current_drive.is_none() && s.drives.is_empty() => (
+                "No drive connected".into(),
+                "Plug in a USB drive or music player.".into(),
+                None,
+            ),
+            Pane::Drive if s.current_drive.is_none() => (
+                "No drive selected".into(),
+                format!("{} connected.", plural(s.drives.len(), "drive")),
+                Some(button(
+                    c,
+                    "choose-drive",
+                    "Choose Drive",
+                    Some(&icons::DRIVE),
+                    Kind::Secondary,
+                    !s.syncing(),
+                    |s, _| keys::open_drives(s),
+                )),
+            ),
+            Pane::Drive => (
+                format!("Nothing on {} yet", drive_name.unwrap_or_default()),
+                "Select episodes in your library, then click Sync.".into(),
+                None,
+            ),
+        }
+    };
+    let mut content = col()
+        .w_full()
+        .gap(6.0)
+        .center()
+        .child(icon(glyph, 28.0).color(c.text_dim))
+        .child(
+            label(heading, ts(14.0, 650.0), c.text)
+                .w_full()
+                .wrap()
+                .align(Align::Center),
+        )
+        .child(
+            label(hint, ts(12.5, 450.0), c.text_secondary)
+                .w_full()
+                .wrap()
+                .align(Align::Center),
+        );
+    if let Some(a) = action {
+        content = content.child(el().h(6.0)).child(a);
+    }
+    centered(&format!("{key}-empty"), content)
 }
 
 fn centered(key: &str, content: El) -> El {
@@ -522,7 +844,7 @@ fn centered(key: &str, content: El) -> El {
         .grow(1.0)
         .min_h(0.0)
         .center()
-        .padding(16.0)
+        .padding(20.0)
         .child(content)
 }
 
@@ -538,106 +860,74 @@ pub fn describe(ep: &Episode) -> String {
     parts.join(" • ")
 }
 
-fn episode_row(c: &Colors, p: Pane, i: usize, ep: &Episode, cursor: bool, focused: bool) -> El {
+fn episode_row(s: &State, c: &Colors, p: Pane, i: usize, ep: &Episode, cursor: bool) -> El {
     let sel = ep.selected;
-    // Title and description colours by selection and cursor.
-    let title_color = match (sel, cursor) {
-        (true, true) => c.list_focused_selected,
-        (true, false) => c.list_selected,
-        (false, true) => c.list_focused,
-        _ => c.text,
-    };
-    let desc_color = match (sel, cursor) {
-        (true, true) => c.list_focused_selected,
-        (true, false) => c.list_selected,
-        (false, true) => c.list_focused,
-        _ => c.text_secondary,
-    };
-    let marker = if sel {
-        c.marker_selected
-    } else if cursor {
-        c.marker_cursor
-    } else {
-        Color::TRANSPARENT
-    };
-
-    let mut title = row().gap(6.0).center_y().min_w(0.0);
-    if ep.on_drive {
-        title = title.child(icon(&icons::CHECK, 14.0).color(c.success).key("on-drive"));
-    }
-    title = title.child(
-        label(ep.title.clone(), ts(13.5, 600.0), title_color)
-            .min_w(0.0)
-            .truncate(),
-    );
-
-    let check = el()
-        .key("check")
-        .size(18.0, 18.0)
-        .radius(9.0)
-        .center()
-        .fill(if sel {
-            c.marker_selected
-        } else {
-            Color::TRANSPARENT
-        })
-        .border(
-            1.5,
-            if sel {
-                c.marker_selected
-            } else {
-                c.text_dim.alpha(0.55)
-            },
-        )
-        .hover(c.marker_selected.alpha(0.25))
-        .cursor(Cursor::Pointer)
-        .role("checkbox")
-        .checked(sel)
+    let check = checkbox(c, "check", if sel { Check::On } else { Check::Off })
         .label("Select")
-        .on_press(move |s: &mut State| {
-            if s.view == AppView::Normal {
-                s.focused = p;
-                s.set_index(p, i);
-                keys::toggle_selection(s, p, i);
-            }
-        });
-    let check = if sel {
-        check.child(icon(&icons::CHECK, 13.0).color(c.background))
-    } else {
-        check
-    };
+        .on_press(move |s: &mut State| keys::click_row(s, p, i));
 
-    let bg = if cursor {
-        c.list_focused.alpha(0.13)
-    } else if sel {
-        c.marker_selected.alpha(0.07)
+    let mut title = row().gap(8.0).center_y().min_w(0.0).child(
+        label(ep.title.clone(), ts(13.5, 600.0), c.text)
+            .min_w(0.0)
+            .truncate()
+            .help_when_truncated(ep.title.clone()),
+    );
+    if p == Pane::Mac && ep.on_drive {
+        title = title.child(
+            row()
+                .key("on-drive")
+                .gap(3.0)
+                .center_y()
+                .px(6.0)
+                .h(18.0)
+                .radius(9.0)
+                .fill(c.success.alpha(0.14))
+                .help(format!(
+                    "Already on {}",
+                    s.current_drive.as_ref().map_or("the drive", |d| &d.name)
+                ))
+                .child(icon(&icons::CHECK, 11.0).color(c.success))
+                .child(label("On drive", ts(10.5, 650.0), c.success)),
+        );
+    }
+
+    let bg = if sel {
+        c.accent.alpha(0.13)
     } else {
         Color::TRANSPARENT
     };
-    let _ = focused;
     row()
         .key(row_key(p, i))
         .w_full()
         .h(ROW_H)
-        .pl(6.0)
-        .pr(10.0)
-        .gap(10.0)
+        .pl(10.0)
+        .pr(12.0)
+        .gap(12.0)
         .center_y()
-        .radius(9.0)
+        .radius(8.0)
         .fill(bg)
+        .border(
+            1.0,
+            if cursor {
+                c.accent.alpha(0.6)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
         .hover(c.hover)
         .press(c.press)
         .cursor(Cursor::Pointer)
         .role("row")
+        .a11y_selected(sel)
         .label(ep.title.clone())
-        .on_press(move |s: &mut State| click_row(s, p, i))
-        .child(
-            el().key("marker")
-                .w(if sel { 4.0 } else { 3.0 })
-                .h(34.0)
-                .radius(2.0)
-                .fill(marker),
-        )
+        .on_press(move |s: &mut State| keys::click_row(s, p, i))
+        .on_press_with(Mods::SHIFT, move |s: &mut State| {
+            keys::shift_click_row(s, p, i)
+        })
+        .on_secondary_press(move |s: &mut State, at: PointerPress, tx: &mut Tx| {
+            row_menu(s, p, i, at, tx)
+        })
+        .child(check)
         .child(
             col()
                 .key("text")
@@ -646,34 +936,474 @@ fn episode_row(c: &Colors, p: Pane, i: usize, ep: &Episode, cursor: bool, focuse
                 .gap(3.0)
                 .child(title)
                 .child(
-                    label(describe(ep), ts(12.0, 450.0), desc_color)
+                    label(describe(ep), ts(12.0, 450.0), c.text_secondary)
                         .min_w(0.0)
                         .truncate(),
                 ),
         )
-        .child(
-            label(
-                format_bytes(ep.file_size),
-                ts(11.5, 500.0).features("'tnum' 1"),
-                c.text_dim,
-            )
-            .key("size"),
-        )
-        .child(check)
+        .child(label(format_bytes(ep.file_size), tnum(11.5, 500.0), c.text_dim).key("size"))
 }
 
-/// A modal over the window: a scrim and a centred panel. `outside` lets a click on the scrim
-/// close it.
-fn overlay(root: El, c: &Colors, key: &str, panel: El, outside: bool) -> El {
-    let panel = panel.modal_tx(outside, |s: &mut State, tx: &mut Tx| {
-        // Escape is handled by `on_key`; this is a click outside.
-        let k = if s.view == AppView::Confirm {
-            "n"
-        } else {
-            "escape"
-        };
-        act(s, k, false, tx);
-    });
+/// The right-click menu on a row.
+fn row_menu(s: &mut State, p: Pane, i: usize, at: PointerPress, tx: &mut Tx) {
+    if s.view != AppView::Normal {
+        return;
+    }
+    let Some(ep) = s.list(p).get(i).cloned() else {
+        return;
+    };
+    s.focused = p;
+    s.set_index(p, i);
+    let selected = s.list(p).iter().filter(|e| e.selected).count();
+    let mut menu = PopupMenu::new()
+        .item(PopupItem::new(
+            "toggle",
+            if ep.selected { "Deselect" } else { "Select" },
+        ))
+        .item(PopupItem::new(
+            "show",
+            format!("Select All from “{}”", ep.show_name),
+        ))
+        .separator();
+    let drive = s.current_drive.as_ref().map(|d| d.name.clone());
+    menu = match p {
+        Pane::Mac => menu.item(
+            PopupItem::new(
+                "sync",
+                match (&drive, selected) {
+                    (Some(d), n) if n > 0 => format!("Sync {} to {d}", plural(n, "Episode")),
+                    _ => "Sync Selected".to_string(),
+                },
+            )
+            .enabled(drive.is_some() && selected > 0 && !s.syncing()),
+        ),
+        Pane::Drive => menu.item(
+            PopupItem::new(
+                "delete",
+                format!("Delete {} from Drive…", plural(selected.max(1), "Episode")),
+            )
+            .destructive(true)
+            .enabled(selected > 0 && !s.busy()),
+        ),
+    };
+    menu = menu
+        .separator()
+        .item(PopupItem::new("reveal", "Show in Finder"));
+    tx.popup_menu(
+        menu,
+        at,
+        move |s: &mut State, pick: Option<&str>, tx: &mut Tx| match pick {
+            Some("toggle") => keys::toggle_selection(s, p, i),
+            Some("show") => keys::select_show(s, p, &ep.show_name),
+            Some("sync") => logic::sync_selected(s),
+            Some("delete") => logic::ask_delete(s),
+            Some("reveal") => {
+                if let Err(e) = tx.reveal_path(&ep.file_path) {
+                    s.log(format!("Could not show the file: {e:?}"), Level::Error);
+                }
+            }
+            _ => {}
+        },
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The action bar and toasts
+
+/// A drive's storage as a bar: used, then what the selection would add.
+fn storage_meter(s: &State, c: &Colors, d: &Drive, width: f32) -> El {
+    let total = d.total_space.max(1) as f32;
+    let free = d.free_space;
+    let adding = s.bytes_to_copy();
+    let removing: u64 = s
+        .drive_eps
+        .iter()
+        .filter(|e| e.selected)
+        .map(|e| e.file_size)
+        .sum();
+    let short = s.shortfall();
+
+    let mut line = row()
+        .key("storage-text")
+        .gap(6.0)
+        .center_y()
+        .child(label(d.name.clone(), ts(12.5, 650.0), c.text).truncate())
+        .child(
+            label(
+                match free {
+                    Some(f) => format!(
+                        "{} free of {}",
+                        format_bytes(f),
+                        format_bytes(d.total_space)
+                    ),
+                    None => format!("{} · free space unknown", format_bytes(d.total_space)),
+                },
+                tnum(12.0, 500.0),
+                c.text_secondary,
+            )
+            .truncate(),
+        );
+    if let Some(n) = short {
+        line = line.child(
+            label(
+                format!("· needs {} more", format_bytes(n)),
+                tnum(12.0, 650.0),
+                c.error,
+            )
+            .key("shortfall"),
+        );
+    } else if adding > 0 {
+        line = line.child(label(
+            format!("· +{}", format_bytes(adding)),
+            tnum(12.0, 600.0),
+            c.accent,
+        ));
+    }
+    if removing > 0 {
+        line = line.child(label(
+            format!("· −{}", format_bytes(removing)),
+            tnum(12.0, 600.0),
+            c.error,
+        ));
+    }
+
+    let mut bar = row()
+        .key("storage-bar")
+        .w(width)
+        .h(6.0)
+        .radius(3.0)
+        .fill(c.progress_empty)
+        .clip_rounded(3.0);
+    if let Some(f) = free {
+        let used = (total - f as f32) / total;
+        let used_kept = (total - f as f32 - removing as f32).max(0.0) / total;
+        let add = (adding as f32 / total).min(1.0 - used);
+        bar = bar
+            .child(
+                el().w(width * used_kept.clamp(0.0, 1.0))
+                    .h(6.0)
+                    .fill(c.text_dim),
+            )
+            .child(
+                el().w(width * (used - used_kept).clamp(0.0, 1.0))
+                    .h(6.0)
+                    .fill(c.error.alpha(0.7)),
+            )
+            .child(
+                el().w(width * add.max(0.0))
+                    .h(6.0)
+                    .fill(if short.is_some() { c.error } else { c.accent }),
+            );
+    }
+    col()
+        .key("storage")
+        .min_w(0.0)
+        .shrink()
+        .gap(6.0)
+        .child(line)
+        .child(bar)
+}
+
+fn action_bar(s: &State, c: &Colors, width: f32) -> El {
+    let bar = row()
+        .key("action-bar")
+        .w_full()
+        .h(64.0)
+        .px(18.0)
+        .gap(14.0)
+        .center_y();
+    if s.syncing() {
+        return bar.child(sync_progress(s, c));
+    }
+    let left = match &s.current_drive {
+        Some(d) => storage_meter(s, c, d, (width * 0.28).clamp(140.0, 320.0)),
+        None => label(
+            if s.drives.is_empty() {
+                "Plug in a drive to sync episodes to it"
+            } else {
+                "Choose a drive to sync episodes to"
+            },
+            ts(12.5, 500.0),
+            c.text_secondary,
+        )
+        .min_w(0.0)
+        .truncate(),
+    };
+
+    let to_delete = s.drive_eps.iter().filter(|e| e.selected).count();
+    let selected = s.mac.iter().filter(|e| e.selected).count();
+    let to_copy = s.to_copy().count();
+    let mut buttons = row().key("actions").gap(8.0).center_y();
+    if to_delete > 0 {
+        buttons = buttons.child(
+            button(
+                c,
+                "delete-button",
+                format!("Delete {}", to_delete),
+                Some(&icons::TRASH),
+                Kind::Secondary,
+                !s.busy(),
+                |s, _| logic::ask_delete(s),
+            )
+            .help("Delete the selected episodes from the drive")
+            .help_keys(["⌫"]),
+        );
+    }
+    let sync_label = match (selected, to_copy) {
+        (0, _) => "Sync".to_string(),
+        (_, 0) => "Already on drive".to_string(),
+        (_, n) => format!("Sync {}", plural(n, "episode")),
+    };
+    let can_sync = s.current_drive.is_some() && to_copy > 0 && s.shortfall().is_none() && !s.busy();
+    let help = if s.current_drive.is_none() {
+        "Choose a drive first"
+    } else if selected == 0 {
+        "Select episodes in your library to copy them to the drive"
+    } else if s.shortfall().is_some() {
+        "Not enough space on the drive"
+    } else {
+        "Copy the selected episodes to the drive"
+    };
+    buttons = buttons.child(
+        button(
+            c,
+            "sync-button",
+            sync_label,
+            Some(&icons::SYNC),
+            Kind::Primary,
+            can_sync,
+            |s, _| logic::sync_selected(s),
+        )
+        .help(help)
+        .help_keys(["⌘", "↩"]),
+    );
+
+    bar.child(left).child(el().grow(1.0)).child(buttons)
+}
+
+/// `calculateProgress`: bytes when known, else files.
+pub fn progress_fraction(s: &State) -> f32 {
+    let p = &s.progress;
+    if p.total_bytes > 0 {
+        (p.bytes_transferred as f64 / p.total_bytes as f64).clamp(0.0, 1.0) as f32
+    } else if p.total_files > 0 {
+        (p.files_done as f64 / p.total_files as f64).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    }
+}
+
+fn eta(s: &State) -> Option<String> {
+    let p = &s.progress;
+    if p.speed <= 0.0 || p.total_bytes == 0 || p.bytes_transferred >= p.total_bytes {
+        return None;
+    }
+    let secs = ((p.total_bytes - p.bytes_transferred) as f64 / p.speed).ceil() as u64;
+    Some(if secs < 60 {
+        format!("{secs} s left")
+    } else {
+        format!("{} min left", secs.div_ceil(60))
+    })
+}
+
+fn sync_progress(s: &State, c: &Colors) -> El {
+    let p = &s.progress;
+    let frac = progress_fraction(s);
+    let pct = (frac * 100.0).round() as u32;
+    let file = if p.current_file.is_empty() {
+        "Preparing..."
+    } else {
+        p.current_file.as_str()
+    };
+    let drive = s
+        .current_drive
+        .as_ref()
+        .map_or("drive", |d| d.name.as_str());
+    let heading = if p.total_files > 0 {
+        format!(
+            "Copying {} of {} to {drive}",
+            (p.files_done + 1).min(p.total_files),
+            p.total_files
+        )
+    } else {
+        format!("Syncing to {drive}")
+    };
+    let mut stats = vec![format!("{pct}%")];
+    if p.total_bytes > 0 {
+        stats.push(format!(
+            "{} of {}",
+            format_bytes(p.bytes_transferred),
+            format_bytes(p.total_bytes)
+        ));
+    }
+    if p.speed > 0.0 {
+        stats.push(format_speed(p.speed));
+    }
+    if let Some(e) = eta(s) {
+        stats.push(e);
+    }
+    row()
+        .key("transfer")
+        .w_full()
+        .gap(14.0)
+        .center_y()
+        .role("progressbar")
+        .label(heading.clone())
+        .child(spinner("spinner", c.accent))
+        .child(
+            col()
+                .key("transfer-body")
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .child(
+                    row()
+                        .key("file")
+                        .gap(8.0)
+                        .center_y()
+                        .min_w(0.0)
+                        .child(label(heading, ts(12.5, 650.0), c.text))
+                        .child(
+                            label(file.to_string(), ts(12.5, 500.0), c.text_secondary)
+                                .min_w(0.0)
+                                .truncate_middle(),
+                        )
+                        .child(el().grow(1.0))
+                        .child(
+                            label(stats.join(" · "), tnum(12.0, 500.0), c.text_secondary)
+                                .key("stats"),
+                        ),
+                )
+                .child(
+                    el().key("track")
+                        .w_full()
+                        .h(6.0)
+                        .radius(3.0)
+                        .fill(c.progress_empty)
+                        .child(
+                            el().key("fill")
+                                .w_frac(frac.max(0.0))
+                                .h(6.0)
+                                .radius(3.0)
+                                .gradient(c.progress, c.progress.mix(c.accent, 0.35))
+                                .motion(Spring::new(0.35, 0.0)),
+                        ),
+                ),
+        )
+        .child(
+            button(
+                c,
+                "cancel-sync",
+                "Cancel",
+                None,
+                Kind::Secondary,
+                true,
+                |s, _| logic::cancel_sync(s),
+            )
+            .help("Stop copying; partial files are removed")
+            .help_keys(["esc"]),
+        )
+}
+
+fn toast(c: &Colors, t: &crate::state::Toast) -> El {
+    let (glyph, tint) = match t.level {
+        Level::Error => (&icons::WARNING, c.error),
+        Level::Warn => (&icons::WARNING, c.warning),
+        Level::Info => (&icons::INFO, c.success),
+    };
+    let mut r = row()
+        .key(format!("toast-{}", t.id))
+        .gap(10.0)
+        .center_y()
+        .pl(14.0)
+        .pr(6.0)
+        .h(42.0)
+        .max_w(560.0)
+        .radius(12.0)
+        .fill(c.element)
+        .border(1.0, tint.alpha(0.45))
+        .shadow(10.0, 28.0, c.shadow)
+        .role("status")
+        .anchored("action-bar", Side::Top, Align::Center, 4.0)
+        .transition(Transition::offset(0.0, 10.0).combined(Transition::opacity()))
+        .child(icon(glyph, 16.0).color(tint))
+        .child(
+            label(t.message.clone(), ts(13.0, 550.0), c.text)
+                .min_w(0.0)
+                .truncate(),
+        );
+    if t.action == Some(ToastAction::Eject) {
+        r = r.child(button(
+            c,
+            "toast-eject",
+            "Eject",
+            Some(&icons::EJECT),
+            Kind::Quiet,
+            true,
+            |s, _| {
+                s.toast = None;
+                logic::eject(s);
+            },
+        ));
+    }
+    r.child(
+        el().key("toast-close")
+            .size(26.0, 26.0)
+            .radius(7.0)
+            .center()
+            .hover(c.hover_strong)
+            .cursor(Cursor::Pointer)
+            .role("button")
+            .label("Dismiss")
+            .on_press(|s: &mut State| s.toast = None)
+            .child(icon(&icons::CLOSE, 13.0).color(c.text_dim)),
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Menus and dialogs
+
+fn close_overlay(s: &mut State, tx: &mut Tx) {
+    let k = if s.view == AppView::Confirm {
+        "n"
+    } else {
+        "escape"
+    };
+    keys::act(s, k, false, tx);
+}
+
+/// A menu under its toolbar button; a click anywhere else closes it.
+fn popover(root: El, c: &Colors, key: &str, anchor: &str, panel: El) -> El {
+    root.child(
+        el().key(format!("{key}-scrim"))
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .a11y_hidden()
+            .on_press(close_overlay),
+    )
+    .child(
+        panel
+            .radius(12.0)
+            .fill(c.popup_bg)
+            .border(1.0, c.border)
+            .shadow(14.0, 40.0, c.shadow)
+            .anchored_fit(anchor, Side::Bottom, Align::End, 6.0)
+            .transition(Transition::offset(0.0, -6.0).combined(Transition::opacity()))
+            .modal_tx(true, close_overlay),
+    )
+}
+
+/// A dialog over a dimmed window.
+fn dialog(root: El, c: &Colors, key: &str, panel: El) -> El {
+    let panel = panel
+        .radius(14.0)
+        .fill(c.popup_bg)
+        .border(1.0, c.border)
+        .shadow(18.0, 48.0, c.shadow)
+        .shadow(2.0, 6.0, c.shadow.alpha(0.3))
+        .transition(Transition::scale(0.96).combined(Transition::opacity()))
+        .modal_tx(true, close_overlay);
     root.child(
         el().key(format!("{key}-scrim"))
             .absolute(0.0, 0.0)
@@ -694,168 +1424,43 @@ fn overlay(root: El, c: &Colors, key: &str, panel: El, outside: bool) -> El {
     )
 }
 
-fn panel(c: &Colors, key: &str, title: &str, glyph: &'static rune::Icon, width: f32) -> El {
-    col()
-        .key(format!("{key}-panel"))
-        .role("dialog")
-        .label(title.to_string())
+fn menu_header(c: &Colors, title: &str, extra: Option<El>) -> El {
+    let mut r = row()
+        .key("menu-head")
         .w_full()
-        .max_w(width)
-        .radius(14.0)
-        .fill(c.popup_bg)
-        .border(1.0, c.popup_border.alpha(0.85))
-        .shadow(18.0, 48.0, c.shadow)
-        .shadow(2.0, 6.0, c.shadow.alpha(0.3))
-        .transition(Transition::scale(0.96).combined(Transition::opacity()))
-        .child(
-            row()
-                .key("title-row")
-                .w_full()
-                .pt(16.0)
-                .pb(4.0)
-                .center()
-                .child(
-                    row()
-                        .key("title")
-                        .gap(7.0)
-                        .center_y()
-                        .px(10.0)
-                        .h(26.0)
-                        .radius(7.0)
-                        .fill(c.header_bg)
-                        .child(icon(glyph, 14.0).color(c.header_text))
-                        .child(label(title.to_string(), ts(13.0, 650.0), c.header_text)),
-                ),
-        )
-}
-
-struct Item {
-    name: String,
-    description: Option<String>,
-    color: Option<Color>,
-    badge: Option<El>,
-}
-
-/// A list where the current row has a heavy marker, hover tints, a click
-/// on another row moves there and a click on the current row chooses it.
-fn selector(
-    c: &Colors,
-    key: &str,
-    items: Vec<Item>,
-    current: usize,
-    max_h: f32,
-    mono_rows: bool,
-) -> El {
-    let mut rows = col().key(format!("{key}-items")).w_full().gap(2.0).py(4.0);
-    for (i, item) in items.into_iter().enumerate() {
-        let on = i == current;
-        let name_color = if on {
-            c.list_focused
-        } else {
-            item.color.unwrap_or(c.text)
-        };
-        let style = if mono_rows {
-            mono(12.0, 500.0)
-        } else {
-            ts(13.5, if on { 650.0 } else { 550.0 })
-        };
-        let mut text_col = col().grow(1.0).min_w(0.0).gap(2.0).child(
-            label(item.name, style, name_color)
-                .group_color(c.list_focused)
-                .min_w(0.0)
-                .truncate(),
-        );
-        if let Some(d) = item.description {
-            text_col = text_col.child(
-                label(
-                    d,
-                    ts(11.5, 450.0),
-                    if on {
-                        c.list_focused.alpha(0.85)
-                    } else {
-                        c.text_secondary
-                    },
-                )
-                .min_w(0.0)
-                .truncate(),
-            );
-        }
-        let mut r = row()
-            .key(format!("{key}-item-{i}"))
-            .w_full()
-            .min_h(if mono_rows { 30.0 } else { 40.0 })
-            .py(5.0)
-            .pl(6.0)
-            .pr(10.0)
-            .gap(10.0)
-            .center_y()
-            .radius(8.0)
-            .fill(if on {
-                c.list_focused.alpha(0.12)
-            } else {
-                Color::TRANSPARENT
-            })
-            .hover(c.hover)
-            .press(c.press)
-            .hover_group()
-            .cursor(Cursor::Pointer)
-            .role("option")
-            .checked(on)
-            .on_press(move |s: &mut State, tx: &mut Tx| click_selector(s, i, tx))
-            .child(
-                el().key("marker")
-                    .w(if on { 4.0 } else { 2.0 })
-                    .h(if mono_rows { 18.0 } else { 26.0 })
-                    .radius(2.0)
-                    .fill(if on { c.list_focused } else { c.border })
-                    .group_color(c.list_focused),
-            )
-            .child(text_col);
-        if let Some(b) = item.badge {
-            r = r.child(b);
-        }
-        rows = rows.child(r);
-    }
-    col()
-        .key(format!("{key}-scroll"))
-        .w_full()
-        .max_h(max_h)
-        .min_h(0.0)
-        .px(10.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .scroll_edge_fade(12.0)
-        .scroll_margin(6.0)
-        .child(rows)
-        .scroll_bar_styled(scroll_bar_style(c))
-}
-
-/// The thumb on a list that overflows. It follows the system "Show scroll bars" setting: always
-/// shown with a mouse, and shown while scrolling or under the pointer with a trackpad.
-fn scroll_bar_style(c: &Colors) -> ScrollBarStyle {
-    ScrollBarStyle::neutral(true)
-        .thumb(c.text_dim)
-        .thumb_hover(c.text_secondary)
-}
-
-fn selector_footer(c: &Colors, key: &str, enter: &'static str, extra: Option<Hint>) -> El {
-    let mut line = vec![
-        hint("↑/↓", "navigate"),
-        hint("enter", enter),
-        hint("esc", "close"),
-    ];
-    if let Some(e) = extra {
-        line.push(e);
-    }
-    col()
-        .key(format!("{key}-foot"))
-        .w_full()
+        .pl(16.0)
+        .pr(8.0)
         .pt(10.0)
-        .pb(14.0)
-        .px(12.0)
-        .center()
-        .child(hints_line(c, key, &line))
+        .pb(6.0)
+        .center_y()
+        .child(label(title.to_string(), ts(12.0, 700.0).tracking(0.3), c.text_dim).grow(1.0));
+    if let Some(e) = extra {
+        r = r.child(e);
+    }
+    r
+}
+
+/// A row in a menu: highlighted under the keyboard cursor and the pointer.
+fn menu_row(c: &Colors, key: String, on: bool) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .min_h(44.0)
+        .py(6.0)
+        .px(10.0)
+        .gap(10.0)
+        .center_y()
+        .radius(8.0)
+        .fill(if on {
+            c.accent.alpha(0.14)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(c.hover_strong)
+        .press(c.press)
+        .cursor(Cursor::Pointer)
+        .role("option")
+        .checked(on)
 }
 
 /// `formatDriveInfo`: "WALKMAN (21.4 GB free)".
@@ -866,153 +1471,332 @@ pub fn drive_info(d: &Drive) -> String {
     }
 }
 
-fn drive_selector(s: &State, c: &Colors, size: (f32, f32)) -> El {
-    let p = panel(c, "drives", "Select Drive", &icons::DRIVE, 560.0);
-    if s.scanning {
+fn drive_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
+    let rescan = if s.scanning {
+        el().key("rescan")
+            .size(28.0, 28.0)
+            .center()
+            .child(spinner("spinner", c.text_dim))
+    } else {
+        icon_button(
+            c,
+            "rescan",
+            &icons::REFRESH,
+            "Look for drives again",
+            &["R"],
+            true,
+            |s, _| logic::scan_for_drives(s),
+        )
+    };
+    let mut p = col()
+        .key("drives-panel")
+        .role("dialog")
+        .label("Choose Drive")
+        .w(400.0)
+        .max_w_full()
+        .child(menu_header(c, "DRIVES", Some(rescan)));
+    if s.drives.is_empty() {
+        let msg = if s.scanning {
+            "Looking for drives..."
+        } else {
+            "No drives found. Plug in a USB drive or music player."
+        };
         return p.child(
-            row()
-                .key("scanning")
+            col()
+                .key("empty")
                 .w_full()
-                .py(28.0)
-                .gap(12.0)
+                .px(20.0)
+                .pt(10.0)
+                .pb(22.0)
+                .gap(8.0)
                 .center()
-                .child(spinner("spinner", c.accent))
-                .child(label("Scanning for drives...", ts(13.0, 500.0), c.text)),
+                .child(icon(&icons::DRIVE, 26.0).color(c.text_dim))
+                .child(
+                    label(msg, ts(13.0, 500.0), c.text_secondary)
+                        .w_full()
+                        .wrap()
+                        .align(Align::Center),
+                ),
         );
     }
-    if s.drives.is_empty() {
-        return p
-            .child(col().key("empty").w_full().py(24.0).center().child(label(
-                "No external drives found",
-                ts(13.0, 500.0),
-                c.text,
-            )))
-            .child(selector_footer(
-                c,
-                "drives",
-                "select",
-                Some(hint("ctrl+f", "favorite")),
-            ));
-    }
-    let items = s
-        .drives
-        .iter()
-        .map(|d| {
-            let used = d
-                .free_space
-                .map(|f| 1.0 - f as f32 / d.total_space.max(1) as f32);
-            let description = format!(
-                "{} · {}{}",
-                d.mount_point.display(),
-                format_bytes(d.total_space),
-                if s.current_drive.as_ref().is_some_and(|x| x.id == d.id) {
-                    " · current"
-                } else {
-                    ""
-                }
+    let mut rows = col().key("drive-items").w_full().gap(2.0).px(6.0).pb(6.0);
+    for (i, d) in s.drives.iter().enumerate() {
+        let on = i == s.drive_menu_index;
+        let current = s.current_drive.as_ref().is_some_and(|x| x.id == d.id);
+        let fav = s.is_favorite(&d.id);
+        let used = d
+            .free_space
+            .map(|f| 1.0 - f as f32 / d.total_space.max(1) as f32);
+        let detail = match d.free_space {
+            Some(f) => format!(
+                "{} free of {}",
+                format_bytes(f),
+                format_bytes(d.total_space)
+            ),
+            None => format!("{} · free space unknown", format_bytes(d.total_space)),
+        };
+        let mut text_col = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(4.0)
+            .child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(label(d.name.clone(), ts(13.5, 650.0), c.text).truncate())
+                    .child(
+                        label(
+                            d.mount_point.display().to_string(),
+                            ts(11.5, 450.0),
+                            c.text_dim,
+                        )
+                        .truncate(),
+                    ),
+            )
+            .child(label(detail, tnum(11.5, 500.0), c.text_secondary));
+        if let Some(u) = used {
+            text_col = text_col.child(
+                el().key("usage")
+                    .w(160.0)
+                    .h(4.0)
+                    .radius(2.0)
+                    .fill(c.progress_empty)
+                    .child(
+                        el().w_frac(u.clamp(0.02, 1.0))
+                            .h(4.0)
+                            .radius(2.0)
+                            .fill(if u > 0.9 { c.warning } else { c.progress }),
+                    ),
             );
-            let mut badge = row().gap(8.0).center_y();
-            if let Some(u) = used {
-                badge = badge.child(
-                    el().key("usage")
-                        .w(54.0)
-                        .h(5.0)
-                        .radius(2.5)
-                        .fill(c.progress_empty)
-                        .child(
-                            el().w_frac(u.clamp(0.02, 1.0))
-                                .h(5.0)
-                                .radius(2.5)
-                                .fill(if u > 0.9 { c.warning } else { c.progress }),
-                        ),
-                );
-            }
-            if s.is_favorite(&d.id) {
-                badge = badge.child(
-                    row()
-                        .key("fav")
-                        .gap(4.0)
-                        .px(7.0)
-                        .h(20.0)
-                        .center_y()
-                        .radius(10.0)
-                        .fill(c.footer_key.alpha(0.16))
-                        .child(icon(&icons::STAR, 11.0).color(c.footer_key))
-                        .child(label("Favourite", ts(11.0, 600.0), c.footer_key)),
-                );
-            }
-            Item {
-                name: drive_info(d),
-                description: Some(description),
-                color: None,
-                badge: Some(badge),
-            }
-        })
-        .collect();
-    p.child(selector(
-        c,
-        "drive",
-        items,
-        s.drive_menu_index,
-        (size.1 * 0.6).max(160.0),
-        false,
-    ))
-    .child(selector_footer(
-        c,
-        "drives",
-        "select",
-        Some(hint("ctrl+f", "favorite")),
-    ))
+        }
+        let id = d.id.clone();
+        let star = el()
+            .key("fav")
+            .size(28.0, 28.0)
+            .radius(7.0)
+            .center()
+            .hover(c.hover_strong)
+            .cursor(Cursor::Pointer)
+            .role("checkbox")
+            .checked(fav)
+            .label("Favourite")
+            .help(if fav {
+                "Favourite: chosen automatically when connected"
+            } else {
+                "Make this a favourite, chosen automatically when connected"
+            })
+            .help_keys(["⌃", "F"])
+            .on_press(move |s: &mut State| logic::toggle_favorite(s, &id))
+            .child(if fav {
+                icon(&icons::STAR, 15.0).color(c.footer_key)
+            } else {
+                icon(&icons::STAR_OUTLINE, 15.0).color(c.text_dim)
+            });
+        rows = rows.child(
+            menu_row(c, format!("drive-item-{i}"), on)
+                .label(drive_info(d))
+                .on_press(move |s: &mut State| keys::choose_drive(s, i))
+                .child(el().size(16.0, 16.0).center().child(if current {
+                    icon(&icons::CHECK, 15.0).color(c.accent)
+                } else {
+                    icon(&icons::DRIVE, 15.0).color(c.text_dim)
+                }))
+                .child(text_col)
+                .child(star),
+        );
+    }
+    p = p.child(
+        col()
+            .key("drive-scroll")
+            .w_full()
+            .max_h((size.1 * 0.6).max(160.0))
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(rows)
+            .scroll_bar_styled(scroll_bar_style(c)),
+    );
+    p
 }
 
-fn theme_picker(s: &State, c: &Colors, size: (f32, f32)) -> El {
-    let items = THEMES
-        .iter()
-        .map(|(name, pal)| {
-            let k = Colors::from_palette(pal);
-            let mut sw = row().key("swatches").gap(3.0).center_y();
-            for col_ in [
-                k.background,
-                k.accent,
-                k.marker_selected,
-                k.footer_key,
-                k.success,
-            ] {
-                sw = sw.child(
-                    el().size(12.0, 12.0)
-                        .radius(6.0)
-                        .fill(col_)
-                        .border(1.0, c.border.alpha(0.6)),
-                );
-            }
-            let saved = *name == s.saved_theme;
-            let badge = if saved {
-                row()
-                    .gap(8.0)
-                    .center_y()
-                    .child(label("current", ts(11.0, 600.0), c.text_dim))
-                    .child(sw)
-            } else {
-                sw
-            };
-            Item {
-                name: name.to_string(),
-                description: None,
-                color: None,
-                badge: Some(badge),
-            }
-        })
-        .collect();
-    panel(c, "themes", "Select Theme", &icons::PALETTE, 440.0)
-        .child(selector(
+fn theme_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
+    let mut rows = col().key("theme-items").w_full().gap(1.0).px(6.0).pb(6.0);
+    for (i, (name, pal)) in THEMES.iter().enumerate() {
+        let on = i == s.theme_menu_index;
+        let k = Colors::from_palette(pal);
+        let mut sw = row().key("swatches").gap(3.0).center_y();
+        for col_ in [
+            k.background,
+            k.accent,
+            k.marker_selected,
+            k.footer_key,
+            k.success,
+        ] {
+            sw = sw.child(
+                el().size(11.0, 11.0)
+                    .radius(5.5)
+                    .fill(col_)
+                    .border(1.0, c.border.alpha(0.6)),
+            );
+        }
+        let saved = *name == s.saved_theme;
+        rows = rows.child(
+            menu_row(c, format!("theme-item-{i}"), on)
+                .min_h(34.0)
+                .label(name.to_string())
+                .on_press(move |s: &mut State| keys::choose_theme(s, i))
+                .on_hover(move |s: &mut State| keys::preview_theme(s, i))
+                .child(el().size(16.0, 16.0).center().child(
+                    icon(&icons::CHECK, 14.0).color(if saved {
+                        c.accent
+                    } else {
+                        Color::TRANSPARENT
+                    }),
+                ))
+                .child(
+                    label(
+                        name.to_string(),
+                        ts(13.0, if on { 650.0 } else { 550.0 }),
+                        c.text,
+                    )
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+                )
+                .child(sw),
+        );
+    }
+    col()
+        .key("themes-panel")
+        .role("dialog")
+        .label("Theme")
+        .w(300.0)
+        .max_w_full()
+        .child(menu_header(c, "THEME", None))
+        .child(
+            col()
+                .key("theme-scroll")
+                .w_full()
+                .max_h((size.1 * 0.7).max(160.0))
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(rows)
+                .scroll_bar_styled(scroll_bar_style(c)),
+        )
+}
+
+fn dialog_title(c: &Colors, glyph: &'static rune::Icon, tint: Color, title: String) -> El {
+    row()
+        .key("title-row")
+        .w_full()
+        .gap(10.0)
+        .center_y()
+        .child(
+            el().size(30.0, 30.0)
+                .radius(8.0)
+                .center()
+                .fill(tint.alpha(0.15))
+                .child(icon(glyph, 16.0).color(tint)),
+        )
+        .child(
+            label(title, ts(15.0, 700.0), c.text)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        )
+}
+
+fn confirm(s: &State, c: &Colors) -> El {
+    let doomed: Vec<&Episode> = s.drive_eps.iter().filter(|e| e.selected).collect();
+    let n = doomed.len();
+    let bytes: u64 = doomed.iter().map(|e| e.file_size).sum();
+    let drive = s
+        .current_drive
+        .as_ref()
+        .map_or("the drive", |d| d.name.as_str());
+    let mut list = col().key("doomed").w_full().gap(4.0);
+    const SHOW: usize = 5;
+    for e in doomed.iter().take(SHOW) {
+        list = list.child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .min_w(0.0)
+                .child(el().size(4.0, 4.0).radius(2.0).fill(c.text_dim))
+                .child(
+                    label(e.title.clone(), ts(12.5, 550.0), c.text)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    label(e.show_name.clone(), ts(12.0, 450.0), c.text_dim)
+                        .min_w(0.0)
+                        .truncate(),
+                ),
+        );
+    }
+    if n > SHOW {
+        list = list.child(label(
+            format!("and {} more", n - SHOW),
+            ts(12.0, 500.0),
+            c.text_secondary,
+        ));
+    }
+    col()
+        .key("confirm-panel")
+        .role("alertdialog")
+        .label("Confirm Delete")
+        .w(460.0)
+        .max_w_full()
+        .padding(22.0)
+        .gap(16.0)
+        .child(dialog_title(
             c,
-            "theme",
-            items,
-            s.theme_menu_index,
-            (size.1 * 0.62).max(160.0),
-            false,
+            &icons::TRASH,
+            c.error,
+            format!("Delete {} from {drive}?", plural(n, "episode")),
         ))
-        .child(selector_footer(c, "themes", "select", None))
+        .child(list)
+        .child(
+            label(
+                format!(
+                    "This frees {} and can't be undone. The episodes stay in Apple Podcasts.",
+                    format_bytes(bytes)
+                ),
+                ts(12.5, 450.0),
+                c.text_secondary,
+            )
+            .w_full()
+            .wrap(),
+        )
+        .child(
+            row()
+                .key("buttons")
+                .w_full()
+                .gap(10.0)
+                .justify_end()
+                .child(button(
+                    c,
+                    "no",
+                    "Cancel",
+                    None,
+                    Kind::Secondary,
+                    true,
+                    |s, tx| keys::act(s, "n", false, tx),
+                ))
+                .child(button(
+                    c,
+                    "yes",
+                    "Delete",
+                    Some(&icons::TRASH),
+                    Kind::Danger,
+                    true,
+                    |s, tx| keys::act(s, "y", false, tx),
+                )),
+        )
 }
 
 fn level_color(c: &Colors, level: Level) -> Color {
@@ -1032,199 +1816,109 @@ pub fn format_timestamp(ms: i64) -> String {
 }
 
 fn debug_log(s: &State, c: &Colors, size: (f32, f32)) -> El {
-    let w = (size.0 * 0.85).max(320.0);
-    let h = (size.1 * 0.85).max(240.0);
-    let mut p = panel(c, "debug", "Debug Log", &icons::LOG, w).h(h);
+    let w = (size.0 * 0.8).clamp(320.0, 900.0);
+    let h = (size.1 * 0.8).max(240.0);
+    let head = row()
+        .key("log-head")
+        .w_full()
+        .pl(18.0)
+        .pr(10.0)
+        .py(10.0)
+        .gap(8.0)
+        .center_y()
+        .child(icon(&icons::LOG, 16.0).color(c.text_secondary))
+        .child(label("Activity Log", ts(14.0, 700.0), c.text).grow(1.0))
+        .child(button(
+            c,
+            "copy-log",
+            "Copy All",
+            None,
+            Kind::Secondary,
+            !s.debug_messages.is_empty(),
+            keys::copy_log,
+        ))
+        .child(icon_button(
+            c,
+            "close-log",
+            &icons::CLOSE,
+            "Close",
+            &["esc"],
+            true,
+            |s, _| s.view = AppView::Normal,
+        ));
+    let mut p = col()
+        .key("debug-panel")
+        .role("dialog")
+        .label("Activity Log")
+        .w(w)
+        .max_w_full()
+        .h(h)
+        .child(head)
+        .child(el().w_full().h(1.0).fill(c.border.alpha(0.6)));
     if s.debug_messages.is_empty() {
-        p = p.child(col().key("empty").w_full().grow(1.0).center().child(label(
-            "No debug messages",
+        return p.child(col().key("empty").w_full().grow(1.0).center().child(label(
+            "Nothing logged yet",
             ts(13.0, 500.0),
             c.text_secondary,
         )));
-    } else {
-        let items = s
-            .debug_messages
-            .iter()
-            .map(|m: &DebugMessage| Item {
-                name: format!("[{}] {}", format_timestamp(m.timestamp), m.message),
-                description: None,
-                color: Some(level_color(c, m.level)),
-                badge: None,
-            })
-            .collect();
-        p = p.child(selector(c, "debug", items, s.debug_menu_index, h, true).grow(1.0));
     }
-    p.child(selector_footer(c, "debug", "copy", None).key("debug-foot"))
-}
-
-/// `calculateProgress`: bytes when known, else files.
-pub fn progress_fraction(s: &State) -> f32 {
-    let p = &s.progress;
-    if p.total_bytes > 0 {
-        (p.bytes_transferred as f64 / p.total_bytes as f64).clamp(0.0, 1.0) as f32
-    } else if p.total_files > 0 {
-        (p.files_done as f64 / p.total_files as f64).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    }
-}
-
-fn transfer(s: &State, c: &Colors) -> El {
-    let p = &s.progress;
-    let frac = progress_fraction(s);
-    let pct = (frac * 100.0).round() as u32;
-    let mut bar_row = row()
-        .key("bar-row")
-        .w_full()
-        .gap(12.0)
-        .center_y()
-        .child(
-            el().key("track")
-                .grow(1.0)
-                .h(10.0)
-                .radius(5.0)
-                .fill(c.progress_empty)
+    let mut rows = col().key("debug-items").w_full().py(6.0).px(8.0);
+    for (i, m) in s.debug_messages.iter().enumerate() {
+        let m: &DebugMessage = m;
+        let on = i == s.debug_menu_index;
+        rows = rows.child(
+            row()
+                .key(format!("debug-item-{i}"))
+                .w_full()
+                .min_h(26.0)
+                .px(8.0)
+                .gap(10.0)
+                .center_y()
+                .radius(6.0)
+                .fill(if on {
+                    c.accent.alpha(0.12)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(c.hover_strong)
+                .cursor(Cursor::Pointer)
+                .role("option")
+                .checked(on)
+                .help("Click to copy")
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.debug_menu_index = i;
+                    keys::copy_log_line(s, i, tx);
+                })
+                .child(label(
+                    format_timestamp(m.timestamp),
+                    mono(11.5, 500.0),
+                    c.text_dim,
+                ))
                 .child(
-                    el().key("fill")
-                        .w_frac(frac.max(0.0))
-                        .h(10.0)
-                        .radius(5.0)
-                        .gradient(c.progress, c.progress.mix(c.accent, 0.35))
-                        .motion(Spring::new(0.35, 0.0)),
+                    label(
+                        m.message.clone(),
+                        mono(11.5, 500.0),
+                        level_color(c, m.level),
+                    )
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate()
+                    .help_when_truncated(m.message.clone()),
                 ),
-        )
-        .child(
-            label(
-                format!("{pct}%"),
-                ts(13.0, 650.0).features("'tnum' 1"),
-                c.accent,
-            )
-            .key("pct")
-            .w(40.0),
         );
-    if frac < 1.0 {
-        bar_row = bar_row.child(spinner("spinner", c.accent));
     }
-    let sep = || label("•", ts(11.0, 600.0), c.footer_separator);
-    let stats = row()
-        .key("stats")
-        .gap(8.0)
-        .center()
-        .flex_wrap()
-        .child(label(
-            format!("{}/{} files", p.files_done, p.total_files),
-            ts(12.5, 500.0).features("'tnum' 1"),
-            c.text_secondary,
-        ))
-        .child(sep())
-        .child(label(
-            format_speed(p.speed),
-            ts(12.5, 500.0).features("'tnum' 1"),
-            c.text_secondary,
-        ))
-        .child(sep())
-        .child(label(
-            format!(
-                "{} / {}",
-                format_bytes(p.bytes_transferred),
-                format_bytes(p.total_bytes)
-            ),
-            ts(12.5, 500.0).features("'tnum' 1"),
-            c.text_secondary,
-        ));
-    let file = if p.current_file.is_empty() {
-        "Preparing..."
-    } else {
-        p.current_file.as_str()
-    };
-    panel(c, "transfer", "Syncing", &icons::SYNC, 520.0)
-        .child(
-            col()
-                .key("body")
-                .w_full()
-                .px(24.0)
-                .pt(14.0)
-                .gap(14.0)
-                .child(
-                    row()
-                        .key("file")
-                        .w_full()
-                        .gap(6.0)
-                        .center()
-                        .child(label("Transferring:", ts(13.0, 500.0), c.text))
-                        .child(
-                            label(file.to_string(), ts(13.0, 600.0), c.accent)
-                                .min_w(0.0)
-                                .truncate_middle(),
-                        ),
-                )
-                .child(bar_row)
-                .child(stats),
-        )
-        .child(
-            col()
-                .key("transfer-foot")
-                .w_full()
-                .pt(12.0)
-                .pb(16.0)
-                .center()
-                .child(hints_line(c, "transfer", &[hint("esc", "cancel")])),
-        )
-}
-
-fn confirm(s: &State, c: &Colors) -> El {
-    let n = s.drive_eps.iter().filter(|e| e.selected).count();
-    let button = |key: &'static str,
-                  text_: &'static str,
-                  caps: &'static str,
-                  fill: Color,
-                  ink: Color,
-                  act_key: &'static str| {
-        row()
-            .key(key)
-            .gap(10.0)
-            .center()
-            .px(14.0)
-            .h(34.0)
-            .radius(8.0)
-            .fill(fill)
-            .hover(Color::WHITE.alpha(0.06))
-            .press(Color::BLACK.alpha(0.12))
-            .cursor(Cursor::Pointer)
-            .role("button")
-            .label(text_)
-            .on_press(move |s: &mut State, tx: &mut Tx| act(s, act_key, false, tx))
-            .child(label(text_, ts(13.0, 650.0), ink))
-            .child(label(caps, mono(11.0, 600.0), ink.alpha(0.7)))
-    };
-    panel(c, "confirm", "Confirm Delete", &icons::TRASH, 440.0).child(
+    p = p.child(
         col()
-            .key("body")
+            .key("debug-scroll")
             .w_full()
-            .px(24.0)
-            .pt(12.0)
-            .pb(18.0)
-            .gap(18.0)
-            .center()
-            .child(label(
-                format!("Are you sure you want to delete {n} file(s)?"),
-                ts(14.0, 550.0),
-                c.text,
-            ))
-            .child(
-                row()
-                    .key("buttons")
-                    .gap(10.0)
-                    .center()
-                    .child(button("no", "Cancel", "n/esc", c.element, c.text, "n"))
-                    .child(button(
-                        "yes",
-                        "Delete",
-                        "y/enter",
-                        c.error,
-                        c.background,
-                        "y",
-                    )),
-            ),
-    )
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .scroll_edge_fade(12.0)
+            .child(rows)
+            .scroll_bar_styled(scroll_bar_style(c)),
+    );
+    p
 }
