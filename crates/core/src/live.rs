@@ -3,14 +3,14 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 use crate::api::*;
 use crate::drive_scan::scan_drive_episodes;
 use crate::drives::{DriveScanner, FreeSpaceFn, VolumeInfoSource};
-use crate::library::{default_db_path, load_episodes};
+use crate::library::{default_db_path, downloads_signature, load_episodes};
 use crate::settings::{default_settings_path, load_settings_from, save_settings_to};
 use crate::sync_engine::{ExecOptions, delete_files, run_sync};
 
@@ -46,6 +46,8 @@ pub struct LiveBackend {
     db_path: PathBuf,
     exec: ExecOptions,
     scanner: DriveScanner,
+    /// The library files' last modification time and the downloads signature read at it.
+    version: Mutex<(Option<u64>, Option<u64>)>,
 }
 
 impl LiveBackend {
@@ -59,6 +61,7 @@ impl LiveBackend {
             settings_path: config.settings_path,
             db_path: config.db_path,
             exec: config.exec,
+            version: Mutex::new((None, None)),
         }
     }
 }
@@ -108,8 +111,20 @@ impl Backend for LiveBackend {
         eject(&drive.mount_point, &drive.name)
     }
 
+    /// Cheap when nothing was written (a file time); otherwise one small query, so the many
+    /// writes Podcasts makes that don't touch downloads don't reload the list.
     fn library_version(&self) -> Option<u64> {
-        library_version(&self.db_path)
+        let mtime = library_version(&self.db_path)?;
+        let mut cached = self.version.lock().unwrap_or_else(|e| e.into_inner());
+        if cached.0 != Some(mtime) || cached.1.is_none() {
+            // Unreadable (locked, or no Full Disk Access yet): fall back to the file time, so a
+            // change still triggers a load, which reports the problem.
+            *cached = (
+                Some(mtime),
+                downloads_signature(&self.db_path).or(Some(mtime)),
+            );
+        }
+        cached.1
     }
 }
 

@@ -43,19 +43,12 @@ fn press(rt: &mut Runtime<State>, key: Key, mods: Mods) {
     rt.frame(DT);
 }
 
-fn ch(rt: &mut Runtime<State>, c: &str) {
-    press(rt, Key::Text(c.into()), Mods::default());
+fn space(rt: &mut Runtime<State>) {
+    press(rt, Key::Text(" ".into()), Mods::default());
 }
 
-fn ctrl(rt: &mut Runtime<State>, c: &str) {
-    press(
-        rt,
-        Key::Text(c.into()),
-        Mods {
-            ctrl: true,
-            ..Mods::default()
-        },
-    );
+fn typed(rt: &mut Runtime<State>, c: &str) {
+    press(rt, Key::Text(c.into()), Mods::default());
 }
 
 fn cmd(rt: &mut Runtime<State>, c: char) {
@@ -64,6 +57,22 @@ fn cmd(rt: &mut Runtime<State>, c: char) {
 
 fn key(rt: &mut Runtime<State>, k: Key) {
     press(rt, k, Mods::default());
+}
+
+fn cmd_key(rt: &mut Runtime<State>, k: Key) {
+    press(rt, k, Mods::CMD);
+}
+
+fn keys_shift(rt: &mut Runtime<State>, k: Key) {
+    press(rt, k, Mods::SHIFT);
+}
+
+fn right_click(rt: &mut Runtime<State>, k: &str) {
+    let (x, y) = rt.find(k).unwrap_or_else(|| panic!("no element keyed {k}"));
+    rt.pointer_move(x, y);
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(DT);
 }
 
 fn click(rt: &mut Runtime<State>, k: &str) {
@@ -113,52 +122,50 @@ fn without_a_favourite_the_first_drive_is_chosen() {
 }
 
 #[test]
-fn keys_move_the_cursor_and_switch_panes() {
+fn arrows_move_the_cursor_and_switch_panes() {
     let (mut rt, _) = started();
-    ch(&mut rt, "j");
-    ch(&mut rt, "j");
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::Down);
     key(&mut rt, Key::Down);
     assert_eq!(rt.state.mac_index, 3);
-    ch(&mut rt, "k");
+    key(&mut rt, Key::Up);
     key(&mut rt, Key::Up);
     assert_eq!(rt.state.mac_index, 1);
     for _ in 0..5 {
-        ch(&mut rt, "k");
+        key(&mut rt, Key::Up);
     }
     assert_eq!(rt.state.mac_index, 0, "stops at the top");
 
-    ch(&mut rt, "l");
+    key(&mut rt, Key::Right);
     assert_eq!(rt.state.focused, Pane::Drive);
-    ch(&mut rt, "j");
+    key(&mut rt, Key::Down);
     assert_eq!(
         (rt.state.drive_index, rt.state.mac_index),
         (1, 0),
         "moves the focused pane only"
     );
-    ch(&mut rt, "h");
-    assert_eq!(rt.state.focused, Pane::Mac);
-    key(&mut rt, Key::Right);
-    assert_eq!(rt.state.focused, Pane::Drive);
     key(&mut rt, Key::Left);
     assert_eq!(rt.state.focused, Pane::Mac);
     key(&mut rt, Key::Tab);
     assert_eq!(rt.state.focused, Pane::Drive);
     key(&mut rt, Key::Tab);
     assert_eq!(rt.state.focused, Pane::Mac);
+    cmd_key(&mut rt, Key::Down);
+    assert_eq!(rt.state.mac_index, 36, "⌘↓ goes to the end");
+    cmd_key(&mut rt, Key::Up);
+    assert_eq!(rt.state.mac_index, 0);
 }
 
 #[test]
-fn ctrl_d_and_ctrl_u_page_and_the_cursor_stays_in_view() {
+fn page_keys_page_and_the_cursor_stays_in_view() {
     let (mut rt, _) = started();
     let page = rt.state.page_rows;
     assert!(page >= 3, "page from the list's height, got {page}");
-    ctrl(&mut rt, "d");
+    key(&mut rt, Key::PageDown);
     assert_eq!(rt.state.mac_index, page);
-    ctrl(&mut rt, "d");
-    ctrl(&mut rt, "d");
-    ctrl(&mut rt, "d");
-    ctrl(&mut rt, "d");
-    ctrl(&mut rt, "d");
+    for _ in 0..6 {
+        key(&mut rt, Key::PageDown);
+    }
     assert_eq!(rt.state.mac_index, 36, "stops at the end");
     for _ in 0..60 {
         rt.frame(DT);
@@ -169,37 +176,58 @@ fn ctrl_d_and_ctrl_u_page_and_the_cursor_stays_in_view() {
         row[1] >= list[1] - 0.5 && row[1] + row[3] <= list[1] + list[3] + 0.5,
         "row {row:?} inside {list:?}"
     );
-    ctrl(&mut rt, "u");
-    assert_eq!(rt.state.mac_index, 36 - page);
-    // The page keys do too.
     key(&mut rt, Key::PageUp);
-    assert_eq!(rt.state.mac_index, 36 - 2 * page);
+    assert_eq!(rt.state.mac_index, 36 - page);
+    key(&mut rt, Key::Home);
+    assert_eq!(rt.state.mac_index, 0);
 }
 
 #[test]
-fn space_a_and_escape_select() {
-    let (mut rt, _) = started();
-    ch(&mut rt, " ");
-    assert!(rt.state.mac[0].selected);
-    ch(&mut rt, " ");
-    assert!(!rt.state.mac[0].selected);
-    ch(&mut rt, "a");
-    assert!(rt.state.mac.iter().all(|e| e.selected));
-    ch(&mut rt, "a");
-    assert!(
-        rt.state.mac.iter().all(|e| !e.selected),
-        "a toggles all off when all are on"
+fn letters_start_a_search_instead_of_acting() {
+    let (mut rt, b) = started();
+    for c in ["s", "d", "e", "q"] {
+        typed(&mut rt, c);
+    }
+    assert_eq!(
+        rt.state.search.text, "sdeq",
+        "typing goes to the search field"
     );
-    ch(&mut rt, "j");
-    ch(&mut rt, " ");
-    ch(&mut rt, "j");
-    ch(&mut rt, " ");
+    assert!(!rt.state.syncing() && !rt.state.quit_requested);
+    assert_eq!(rt.state.view, AppView::Normal);
+    assert!(rt.state.current_drive.is_some(), "e did not eject");
+    assert_eq!(b.files_on("demo-walkman").len(), 9);
+    // Escape in the field clears it, then leaves it.
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.search.text.is_empty());
+    key(&mut rt, Key::Escape);
+    typed(&mut rt, "w");
+    typed(&mut rt, "o");
+    typed(&mut rt, "w");
+    assert_eq!(rt.state.search.text, "wow");
+    assert_eq!(rt.state.visible(Pane::Mac).len(), 1);
+}
+
+#[test]
+fn space_command_a_and_escape_select() {
+    let (mut rt, _) = started();
+    space(&mut rt);
+    assert!(rt.state.mac[0].selected);
+    space(&mut rt);
+    assert!(!rt.state.mac[0].selected);
+    cmd(&mut rt, 'a');
+    assert!(rt.state.mac.iter().all(|e| e.selected));
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.mac.iter().all(|e| !e.selected));
+    key(&mut rt, Key::Down);
+    space(&mut rt);
+    key(&mut rt, Key::Down);
+    space(&mut rt);
     assert_eq!(rt.state.selected(Pane::Mac).len(), 2);
     key(&mut rt, Key::Escape);
     assert!(rt.state.selected(Pane::Mac).is_empty());
     // On the drive side the same keys select drive files.
     key(&mut rt, Key::Tab);
-    ch(&mut rt, "a");
+    cmd(&mut rt, 'a');
     assert!(rt.state.drive_eps.iter().all(|e| e.selected));
     assert!(rt.state.mac.iter().all(|e| !e.selected));
 }
@@ -225,6 +253,16 @@ fn a_click_selects_a_row_and_focuses_its_pane() {
 }
 
 #[test]
+fn the_cursor_ring_shows_for_the_keyboard_only() {
+    let (mut rt, _) = started();
+    assert!(!rt.state.keyboard_nav, "no ring at launch");
+    key(&mut rt, Key::Down);
+    assert!(rt.state.keyboard_nav);
+    click(&mut rt, "mac-row-3");
+    assert!(!rt.state.keyboard_nav, "a click hides it");
+}
+
+#[test]
 fn shift_click_and_shift_arrows_select_a_range() {
     let (mut rt, _) = started();
     click(&mut rt, "mac-row-1");
@@ -245,8 +283,23 @@ fn shift_click_and_shift_arrows_select_a_range() {
     assert_eq!(rt.state.mac_index, 6);
 }
 
-fn keys_shift(rt: &mut Runtime<State>, k: Key) {
-    press(rt, k, Mods::SHIFT);
+#[test]
+fn shift_click_with_the_anchor_filtered_away_starts_from_the_top() {
+    let (mut rt, _) = started();
+    rt.state.mac_anchor = None;
+    rt.state.search = TextEdit::new("signal");
+    rt.state.mac_index = 0;
+    rt.frame(DT);
+    rt.frame(DT);
+    let shown = rt.state.visible(Pane::Mac);
+    keys::shift_click_row(&mut rt.state, Pane::Mac, shown[2]);
+    let picked: Vec<usize> = shown
+        .iter()
+        .copied()
+        .filter(|&i| rt.state.mac[i].selected)
+        .collect();
+    assert_eq!(picked, shown[..3].to_vec());
+    assert_eq!(rt.state.selected(Pane::Mac).len(), 3, "nothing hidden");
 }
 
 #[test]
@@ -279,9 +332,9 @@ fn search_filters_both_lists_and_escape_clears_it() {
     );
 
     // Select all takes only what is shown; the cursor walks only shown rows.
-    ch(&mut rt, "a");
+    cmd(&mut rt, 'a');
     assert_eq!(rt.state.selected(Pane::Mac).len(), 6);
-    ch(&mut rt, "j");
+    key(&mut rt, Key::Down);
     assert_eq!(rt.state.mac_index, shown[1]);
 
     // Words match anywhere in the title or show, in any order.
@@ -316,8 +369,12 @@ fn hide_synced_and_select_new_work_from_what_is_on_the_drive() {
     click(&mut rt, "select-new");
     assert!(rt.state.mac.iter().all(|e| e.selected != e.on_drive));
     key(&mut rt, Key::Escape);
+    // An episode on the drive that's selected drops out of the selection when hidden.
+    let synced = rt.state.mac.iter().position(|e| e.on_drive).unwrap();
+    rt.state.mac[synced].selected = true;
     click(&mut rt, "hide-synced");
     assert!(rt.state.hide_synced);
+    assert!(!rt.state.mac[synced].selected, "no hidden selection");
     assert_eq!(rt.state.visible(Pane::Mac).len(), 37 - on_drive);
     click(&mut rt, "hide-synced");
     assert_eq!(rt.state.visible(Pane::Mac).len(), 37);
@@ -339,17 +396,16 @@ fn toolbar_buttons_open_their_menus() {
 }
 
 #[test]
-fn the_row_menu_selects_a_whole_show() {
+fn the_row_menu_acts_on_what_it_was_opened_on() {
     let (mut rt, _) = started();
-    let (x, y) = rt.find("mac-row-0").unwrap();
-    rt.pointer_move(x, y);
-    rt.secondary_down(x, y);
-    rt.secondary_up(x, y);
-    rt.frame(DT);
+    click(&mut rt, "mac-row-3");
+    right_click(&mut rt, "mac-row-0");
     assert!(
         rt.popup_menu().is_some(),
         "a right-click opens the row menu"
     );
+    let picked: Vec<usize> = (0..37).filter(|&i| rt.state.mac[i].selected).collect();
+    assert_eq!(picked, [0], "an unselected row replaces the selection");
     rt.resolve_popup(Some("show")).unwrap();
     rt.frame(DT);
     let show = rt.state.mac[0].show_name.clone();
@@ -359,57 +415,72 @@ fn the_row_menu_selects_a_whole_show() {
             .iter()
             .all(|e| e.selected == (e.show_name == show))
     );
+    // On a selected row it keeps the selection.
+    let before = rt.state.selected(Pane::Mac).len();
+    right_click(&mut rt, "mac-row-0");
+    rt.resolve_popup(None).unwrap();
+    assert_eq!(rt.state.selected(Pane::Mac).len(), before);
 }
 
 #[test]
 fn the_drive_menu_scans_favourites_and_switches_drives() {
     let (mut rt, b) = started();
-    ch(&mut rt, "f");
+    cmd(&mut rt, 'd');
     assert_eq!(rt.state.view, AppView::DriveSelection);
     assert!(!rt.state.scanning, "the scan answered");
     assert!(rt.find("drive-item-2").is_some());
     assert_eq!(rt.state.drive_menu_index, 0, "starts on the current drive");
-    ch(&mut rt, "j");
+    key(&mut rt, Key::Down);
     assert_eq!(rt.state.drive_menu_index, 1);
-    ctrl(&mut rt, "f");
+    click(&mut rt, "drive-item-1/fav");
     assert!(rt.state.is_favorite("demo-echo"));
     assert_eq!(
         b.saved_settings().favorite_drives,
         vec!["demo-echo".to_string()],
         "saved through the backend"
     );
+    assert_eq!(
+        rt.state.view,
+        AppView::DriveSelection,
+        "the star leaves the menu open"
+    );
     key(&mut rt, Key::Enter);
     assert_eq!(rt.state.view, AppView::Normal);
     assert_eq!(rt.state.current_drive.as_ref().unwrap().id, "demo-echo");
     assert_eq!(rt.state.drive_eps.len(), 3);
 
-    // Reopened, favourites sort first; the star toggles; a click chooses.
-    ch(&mut rt, "f");
+    // Reopened, favourites sort first; a click chooses.
+    cmd(&mut rt, 'd');
     assert_eq!(rt.state.drives[0].id, "demo-echo");
-    click(&mut rt, "drive-item-0/fav");
-    assert!(!rt.state.is_favorite("demo-echo"), "the star unfavourites");
-    assert_eq!(
-        rt.state.view,
-        AppView::DriveSelection,
-        "and leaves the menu open"
-    );
+    cmd(&mut rt, 'r');
+    assert!(!rt.state.scanning, "⌘R looks again");
     click(&mut rt, "drive-item-2");
     assert_eq!(rt.state.view, AppView::Normal);
     assert_eq!(rt.state.current_drive.as_ref().unwrap().id, "demo-clip");
     assert!(rt.state.drive_eps.is_empty());
 
-    ch(&mut rt, "f");
+    cmd(&mut rt, 'd');
     key(&mut rt, Key::Escape);
     assert_eq!(rt.state.view, AppView::Normal);
 }
 
 #[test]
+fn a_rescan_drops_a_drive_that_went_away_and_picks_none_in_its_place() {
+    let (mut rt, b) = started();
+    b.unplug("demo-walkman");
+    cmd(&mut rt, 'd');
+    assert!(rt.state.current_drive.is_none());
+    assert!(rt.state.mac.iter().all(|e| !e.on_drive));
+    assert_eq!(rt.state.drives.len(), 2);
+}
+
+#[test]
 fn the_theme_menu_previews_reverts_and_saves() {
     let (mut rt, b) = started();
-    ctrl(&mut rt, "t");
+    cmd(&mut rt, ',');
     assert_eq!(rt.state.view, AppView::ThemeSelection);
-    assert_eq!(rt.state.theme_menu_index, 1, "starts on the saved theme");
-    ch(&mut rt, "j");
+    assert_eq!(rt.state.theme_menu_index, 3, "starts on the saved theme");
+    key(&mut rt, Key::Down);
     assert_eq!(rt.state.theme, "Cyberdream", "previews live");
     key(&mut rt, Key::Escape);
     assert_eq!(
@@ -430,13 +501,13 @@ fn the_theme_menu_previews_reverts_and_saves() {
 
     // A click chooses; a click outside closes like escape.
     click(&mut rt, "theme-button");
-    click(&mut rt, "theme-item-8");
+    click(&mut rt, "theme-item-10");
     assert_eq!(
         (rt.state.view, rt.state.saved_theme.as_str()),
         (AppView::Normal, "Nord")
     );
     click(&mut rt, "theme-button");
-    ch(&mut rt, "j");
+    key(&mut rt, Key::Down);
     rt.pointer_move(10.0, 700.0);
     rt.pointer_down(10.0, 700.0);
     rt.pointer_up(10.0, 700.0);
@@ -456,86 +527,90 @@ fn the_debug_log_opens_copies_and_closes() {
     key(&mut rt, Key::Function(1));
     assert_eq!(rt.state.view, AppView::Debug);
     assert_eq!(rt.state.debug_menu_index, n - 1, "opens on the newest line");
-    ch(&mut rt, "k");
+    key(&mut rt, Key::Up);
     key(&mut rt, Key::Enter);
-    assert_eq!(
-        rt.state.debug_messages.last().unwrap().message,
-        "Copied to clipboard"
-    );
+    let t = rt.state.toast.clone().expect("a toast says it copied");
+    assert_eq!(t.message, "Copied the line to the clipboard");
+    assert_eq!(t.level, Level::Success);
     key(&mut rt, Key::Escape);
     assert_eq!(rt.state.view, AppView::Normal);
-    // `x` opens it only in debug mode.
-    ch(&mut rt, "x");
-    assert_eq!(rt.state.view, AppView::Normal);
-    rt.state.debug_enabled = true;
-    ch(&mut rt, "x");
+    cmd(&mut rt, 'l');
     assert_eq!(rt.state.view, AppView::Debug);
+    cmd(&mut rt, 'l');
+    assert_eq!(rt.state.view, AppView::Normal, "⌘L toggles it");
 }
 
 #[test]
-fn delete_asks_first_then_removes_files_and_rescans() {
+fn delete_asks_first_and_return_is_the_safe_answer() {
     let (mut rt, b) = started();
     key(&mut rt, Key::Tab);
-    ch(&mut rt, "d");
+    key(&mut rt, Key::Backspace);
     assert_eq!(
         rt.state.view,
         AppView::Normal,
         "nothing selected, nothing to confirm"
     );
-    ch(&mut rt, " ");
-    ch(&mut rt, "j");
-    ch(&mut rt, " ");
-    ch(&mut rt, "d");
+    space(&mut rt);
+    key(&mut rt, Key::Down);
+    space(&mut rt);
+    key(&mut rt, Key::Backspace);
     assert_eq!(rt.state.view, AppView::Confirm);
-    ch(&mut rt, "n");
-    assert_eq!(rt.state.view, AppView::Normal);
+    assert_eq!(rt.state.delete_orphans, 0, "both are in the library");
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.view, AppView::Normal, "Return cancels");
     assert_eq!(b.files_on("demo-walkman").len(), 9);
-    ch(&mut rt, "d");
-    ch(&mut rt, "y");
+    cmd_key(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.view, AppView::Confirm, "⌘⌫ asks too");
+    cmd_key(&mut rt, Key::Backspace);
     assert_eq!(rt.state.view, AppView::Normal);
     assert_eq!(b.files_on("demo-walkman").len(), 7);
     assert_eq!(rt.state.drive_eps.len(), 7, "rescanned");
     assert!(rt.state.drive_eps.iter().all(|e| !e.selected));
-    assert!(
-        rt.state
-            .toast
-            .as_ref()
-            .unwrap()
-            .message
-            .starts_with("Deleted 2 episodes"),
-        "a toast says what went"
-    );
-    // The action bar's button asks too; Enter confirms, and the dialog's buttons work.
-    ch(&mut rt, " ");
+    assert!(!rt.state.deleting);
+    let t = rt.state.toast.clone().unwrap();
+    assert!(t.message.starts_with("Deleted 2 episodes"), "{}", t.message);
+    // The action bar's button asks; the dialog's buttons answer.
+    space(&mut rt);
     click(&mut rt, "delete-button");
     assert_eq!(rt.state.view, AppView::Confirm);
     click(&mut rt, "no");
     assert_eq!(rt.state.view, AppView::Normal);
-    key(&mut rt, Key::Backspace);
-    assert_eq!(rt.state.view, AppView::Confirm, "backspace asks too");
-    key(&mut rt, Key::Enter);
+    click(&mut rt, "delete-button");
+    click(&mut rt, "yes");
     assert_eq!(rt.state.drive_eps.len(), 6);
+}
+
+#[test]
+fn delete_warns_about_episodes_only_on_the_drive() {
+    let (mut rt, _) = started();
+    rt.state.mac.retain(|e| !e.on_drive);
+    click(&mut rt, "drive-row-0");
+    click(&mut rt, "drive-row-1");
+    cmd_key(&mut rt, Key::Backspace);
+    assert_eq!(rt.state.view, AppView::Confirm);
+    assert_eq!(rt.state.delete_orphans, 2);
+    assert!(rt.find("orphans").is_some(), "the dialog says so");
 }
 
 #[test]
 fn sync_needs_a_library_selection_and_room_for_it() {
     let (mut rt, _) = started();
-    ch(&mut rt, "s");
+    cmd_key(&mut rt, Key::Enter);
     assert!(!rt.state.syncing());
     key(&mut rt, Key::Tab);
-    ch(&mut rt, "a");
-    ch(&mut rt, "s");
+    cmd(&mut rt, 'a');
+    cmd_key(&mut rt, Key::Enter);
     assert!(
         !rt.state.syncing(),
         "a drive selection is not something to sync"
     );
 
     key(&mut rt, Key::Tab);
-    ch(&mut rt, " ");
+    space(&mut rt);
     rt.state.current_drive.as_mut().unwrap().free_space = Some(1_000);
     rt.frame(DT);
     assert!(rt.state.shortfall().is_some());
-    ch(&mut rt, "s");
+    cmd_key(&mut rt, Key::Enter);
     assert!(!rt.state.syncing(), "not enough space");
     let t = rt.state.toast.clone().unwrap();
     assert_eq!(t.level, Level::Error);
@@ -543,6 +618,31 @@ fn sync_needs_a_library_selection_and_room_for_it() {
         t.message.starts_with("Not enough space on WALKMAN"),
         "{}",
         t.message
+    );
+}
+
+#[test]
+fn sync_waits_for_the_drive_list() {
+    let (mut rt, _) = started();
+    space(&mut rt);
+    rt.state.loading_drive = true;
+    logic::sync_selected(&mut rt.state);
+    assert!(!rt.state.syncing(), "what's on the drive isn't known yet");
+    rt.state.loading_drive = false;
+    rt.state.current_drive = None;
+    logic::sync_selected(&mut rt.state);
+    assert!(!rt.state.syncing());
+    assert!(
+        rt.state.error.is_empty(),
+        "no drive is a toast, not an error"
+    );
+    assert!(
+        rt.state
+            .toast
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("Choose a drive")
     );
 }
 
@@ -563,12 +663,12 @@ fn threaded(step_ms: u64) -> (Runtime<State>, Arc<DemoBackend>) {
 fn sync_shows_progress_then_copies_and_rescans() {
     let (mut rt, b) = threaded(15);
     // Rows 0 and 2 are not on WALKMAN.
-    ch(&mut rt, " ");
-    ch(&mut rt, "j");
-    ch(&mut rt, "j");
-    ch(&mut rt, " ");
-    ch(&mut rt, "s");
-    assert!(rt.state.syncing());
+    space(&mut rt);
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::Down);
+    space(&mut rt);
+    key(&mut rt, Key::Enter);
+    assert!(rt.state.syncing(), "Return in the library syncs");
     assert!(
         rt.find("transfer").is_some(),
         "progress shows in the action bar"
@@ -578,9 +678,9 @@ fn sync_shows_progress_then_copies_and_rescans() {
     });
     assert!(rt.state.progress.total_bytes > 0 && rt.state.progress.speed > 0.0);
     // The list stays usable: picking another episode while it runs.
-    ch(&mut rt, "j");
-    ch(&mut rt, "j");
-    ch(&mut rt, " ");
+    key(&mut rt, Key::Down);
+    key(&mut rt, Key::Down);
+    space(&mut rt);
     assert!(rt.state.mac[4].selected);
     until(&mut rt, "the sync to finish", |s| !s.syncing());
     until(&mut rt, "the rescan", |s| s.drive_eps.len() == 11);
@@ -596,22 +696,28 @@ fn sync_shows_progress_then_copies_and_rescans() {
     assert!(rt.state.error.is_empty());
     let t = rt.state.toast.clone().unwrap();
     assert_eq!(t.message, "Copied 2 episodes to WALKMAN");
+    assert_eq!(t.level, Level::Success);
     assert_eq!(t.action, Some(ToastAction::Eject));
 }
 
 #[test]
-fn escape_cancels_a_sync() {
+fn escape_does_not_cancel_a_sync_but_command_period_does() {
     let (mut rt, b) = threaded(40);
-    ch(&mut rt, "a");
-    ch(&mut rt, "s");
+    cmd(&mut rt, 'a');
+    cmd_key(&mut rt, Key::Enter);
     assert!(rt.state.syncing());
     until(&mut rt, "progress", |s| s.progress.bytes_transferred > 0);
     // Nothing that changes the drive while it runs.
-    ch(&mut rt, "f");
+    cmd(&mut rt, 'd');
     assert_eq!(rt.state.view, AppView::Normal, "no switching drives");
-    ch(&mut rt, "e");
+    cmd(&mut rt, 'e');
     assert!(!rt.state.ejecting, "no ejecting");
+    cmd(&mut rt, 'r');
+    assert!(!rt.state.loading_mac, "no refreshing");
     key(&mut rt, Key::Escape);
+    key(&mut rt, Key::Escape);
+    assert!(rt.state.syncing(), "escape only clears the selection");
+    cmd(&mut rt, '.');
     until(&mut rt, "the cancel", |s| !s.syncing());
     assert_eq!(b.files_on("demo-walkman").len(), 9, "nothing copied");
     assert!(
@@ -621,10 +727,25 @@ fn escape_cancels_a_sync() {
             .any(|m| m.message == "Sync cancelled by user")
     );
     assert!(rt.state.error.is_empty());
-    assert!(
-        rt.state.mac.iter().all(|e| e.selected),
-        "a cancelled sync keeps the selection"
-    );
+}
+
+#[test]
+fn quitting_mid_sync_asks_first() {
+    let (mut rt, b) = threaded(40);
+    cmd(&mut rt, 'a');
+    cmd_key(&mut rt, Key::Enter);
+    until(&mut rt, "progress", |s| s.progress.bytes_transferred > 0);
+    cmd(&mut rt, 'q');
+    assert_eq!(rt.state.view, AppView::QuitConfirm);
+    assert!(!rt.state.quit_requested);
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.view, AppView::Normal, "Return keeps syncing");
+    assert!(rt.state.syncing());
+    cmd(&mut rt, 'q');
+    click(&mut rt, "stop-and-quit");
+    until(&mut rt, "the quit", |s| s.quit_requested);
+    assert!(!rt.state.syncing());
+    assert_eq!(b.files_on("demo-walkman").len(), 9, "the cancel cleaned up");
 }
 
 #[test]
@@ -660,51 +781,28 @@ fn refresh_reloads_and_is_debounced() {
     let (mut rt, _) = started();
     rt.state.mac.clear();
     rt.state.error = "old".into();
-    ch(&mut rt, "r");
+    cmd(&mut rt, 'r');
     assert_eq!(rt.state.mac.len(), 37);
     assert!(rt.state.error.is_empty());
     rt.state.mac.clear();
-    ch(&mut rt, "r");
+    cmd(&mut rt, 'r');
     assert!(
         rt.state.mac.is_empty(),
-        "a second r within a second is ignored"
+        "a second ⌘R within a second is ignored"
     );
     for _ in 0..70 {
         rt.frame(DT);
     }
-    ch(&mut rt, "r");
+    cmd(&mut rt, 'r');
     assert_eq!(rt.state.mac.len(), 37);
 }
 
 #[test]
-fn command_q_quits_and_a_plain_q_does_not() {
+fn command_q_quits_from_any_view() {
     let (mut rt, _) = started();
-    ch(&mut rt, "q");
-    assert!(!rt.state.quit_requested, "a stray q is not a quit");
-    ch(&mut rt, "f");
-    cmd(&mut rt, 'q');
-    assert!(rt.state.quit_requested, "from any view");
-    let (mut rt, _) = started();
-    ctrl(&mut rt, "c");
-    assert!(rt.state.quit_requested);
-}
-
-#[test]
-fn command_keys_do_what_the_menus_say() {
-    let (mut rt, _) = started();
-    cmd(&mut rt, 'a');
-    assert!(rt.state.mac.iter().all(|e| e.selected));
-    key(&mut rt, Key::Escape);
-    cmd(&mut rt, 'l');
-    assert_eq!(rt.state.view, AppView::Debug);
-    key(&mut rt, Key::Escape);
     cmd(&mut rt, 'd');
-    assert_eq!(rt.state.view, AppView::DriveSelection);
-    key(&mut rt, Key::Escape);
-    ch(&mut rt, " ");
-    ch(&mut rt, "j");
-    press(&mut rt, Key::Enter, Mods::CMD);
-    assert!(rt.state.syncing() || rt.state.toast.is_some(), "⌘↩ syncs");
+    cmd(&mut rt, 'q');
+    assert!(rt.state.quit_requested);
 }
 
 #[test]
@@ -714,14 +812,9 @@ fn eject_unmounts_the_drive_and_says_so() {
     assert!(rt.state.current_drive.is_none());
     assert_eq!(rt.state.drives.len(), 2);
     assert!(rt.state.mac.iter().all(|e| !e.on_drive));
-    assert!(
-        rt.state
-            .toast
-            .as_ref()
-            .unwrap()
-            .message
-            .contains("WALKMAN was ejected")
-    );
+    let t = rt.state.toast.clone().unwrap();
+    assert!(t.message.contains("WALKMAN was ejected"));
+    assert_eq!(t.level, Level::Success);
     assert!(b.files_on("demo-walkman").len() == 9, "files untouched");
     // Nothing chooses another drive behind the user's back.
     for _ in 0..150 {
@@ -732,6 +825,33 @@ fn eject_unmounts_the_drive_and_says_so() {
         rt.find("choose-drive").is_some(),
         "the empty drive list offers a choice"
     );
+}
+
+#[test]
+fn eject_while_the_drive_is_loading_waits_for_it() {
+    let (mut rt, _) = started();
+    rt.state.loading_drive = true;
+    logic::eject(&mut rt.state);
+    assert!(rt.state.eject_pending && !rt.state.ejecting);
+    let drive = rt.state.current_drive.clone().unwrap();
+    logic::load_drive(&mut rt.state, drive);
+    rt.frame(DT);
+    rt.frame(DT);
+    assert!(rt.state.current_drive.is_none(), "ejected once loaded");
+    assert!(!rt.state.eject_pending);
+}
+
+#[test]
+fn a_stale_drive_load_is_dropped() {
+    let (mut rt, _) = started();
+    let drive = rt.state.current_drive.clone().unwrap();
+    logic::load_drive(&mut rt.state, drive.clone());
+    logic::load_drive(&mut rt.state, drive);
+    // Both answers are queued; only the newer one counts, and the list is right either way.
+    rt.frame(DT);
+    rt.frame(DT);
+    assert!(!rt.state.loading_drive);
+    assert_eq!(rt.state.drive_eps.len(), 9);
 }
 
 #[test]
@@ -755,11 +875,12 @@ fn toasts_go_away_by_themselves_and_errors_can_be_dismissed() {
 }
 
 #[test]
-fn a_new_download_reloads_the_library_and_keeps_the_selection() {
+fn a_new_download_reloads_the_library_quietly_and_keeps_the_selection() {
     let (mut rt, b) = started();
-    ch(&mut rt, "j");
-    ch(&mut rt, " ");
+    key(&mut rt, Key::Down);
+    space(&mut rt);
     let picked = rt.state.mac[1].id.clone();
+    let logged = rt.state.debug_messages.len();
     b.download("A Brand New Episode");
     for _ in 0..150 {
         rt.frame(DT);
@@ -778,46 +899,52 @@ fn a_new_download_reloads_the_library_and_keeps_the_selection() {
         rt.state.mac[rt.state.mac_index].id, picked,
         "the cursor follows it"
     );
+    assert!(!rt.state.quiet_reload);
+    assert!(
+        rt.state.debug_messages.len() <= logged + 1,
+        "one line in the log, at most"
+    );
 }
 
 #[test]
-fn keys_map_to_action_names() {
+fn keys_map_to_names() {
     let ev = |key, mods| KeyEvent { key, mods };
-    let c = Mods {
-        ctrl: true,
-        ..Mods::default()
-    };
     assert_eq!(
         keys::key_name(&ev(Key::Text(" ".into()), Mods::default())),
-        Some(("space".into(), false))
+        Some("space".into())
     );
     assert_eq!(
-        keys::key_name(&ev(Key::Text("\u{14}".into()), c)),
-        Some(("t".into(), true))
-    );
-    assert_eq!(
-        keys::key_name(&ev(Key::Command('t'), c)),
-        Some(("t".into(), true))
+        keys::key_name(&ev(Key::Text("j".into()), Mods::default())),
+        None,
+        "letters are text for the search"
     );
     assert_eq!(
         keys::key_name(&ev(Key::Function(1), Mods::default())),
-        Some(("f1".into(), false))
+        Some("f1".into())
     );
     assert_eq!(
         keys::key_name(&ev(Key::Backspace, Mods::default())),
-        Some(("delete".into(), false))
-    );
-    assert_eq!(
-        keys::key_name(&ev(Key::Command('q'), Mods::CMD)),
-        None,
-        "⌘ chords go to `command`"
+        Some("delete".into())
     );
 }
 
 #[test]
-fn every_menu_item_builds_with_its_shortcut() {
-    // `menu` panics on a shortcut that doesn't parse.
-    let _ = crate::menus(rune::App::new(crate::spec()));
+fn every_menu_item_builds_and_tracks_what_it_can_do() {
+    // `item` panics on a shortcut that doesn't parse.
+    let _ = crate::menus::install(rune::App::new(crate::spec()));
+    let (mut rt, _) = started();
+    let sync = 3;
+    let delete = 4;
+    let cancel = 8;
+    let hide_checked = 10;
+    let on = crate::menus::states_for_test(&rt.state);
+    assert_eq!(crate::menus::items(&on).len(), 16, "13 items, 3 separators");
+    assert!(!on[sync] && !on[delete] && !on[cancel] && !on[hide_checked]);
+    space(&mut rt);
+    click(&mut rt, "hide-synced");
+    let on = crate::menus::states_for_test(&rt.state);
+    assert!(on[sync], "something to sync");
+    assert!(on[hide_checked]);
 }
 
 #[test]

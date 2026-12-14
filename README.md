@@ -20,20 +20,22 @@ A native macOS app that copies your downloaded Apple Podcasts episodes to an ext
 
 ## Using Castoff
 
-Click an episode to select it, and shift-click to select a range. Right-click a row to select a whole show or show the file in Finder. The bar at the bottom shows how much space the drive has and what your selection will use.
+Click an episode to select it, and shift-click to select a range. Right-click a row to select a whole show or show the file in Finder. Start typing to search. The bar at the bottom shows how much space the drive has and what your selection will use. Every action is also in the menu bar.
 
 | Action | Keys |
 | --- | --- |
-| Move / extend selection | `↑` `↓` (or `j` `k`) / `⇧↑` `⇧↓` |
+| Move / extend selection | `↑` `↓` / `⇧↑` `⇧↓` |
 | Select / select all | `Space` / `⌘A` |
 | Switch list | `Tab`, `←` `→` |
-| Search | `⌘F` or `/` |
-| Sync selected | `⌘↩` or `s` |
-| Delete selected from drive | `⌫` or `d` |
-| Choose drive / eject | `⌘D` or `f` / `⌘E` |
+| Search | type, or `⌘F` |
+| Sync selected | `⌘↩` (or `↩` in the library) |
+| Delete selected from drive | `⌘⌫` (or `⌫` in the drive list) |
+| Choose drive / eject | `⌘D` / `⌘E` |
 | Refresh | `⌘R` |
-| Cancel sync | `Esc` or `⌘.` |
+| Cancel sync | `⌘.` |
 | Theme / activity log | `⌘,` / `⌘L` |
+
+Themes include light and dark palettes; **System** follows your Mac's appearance. Castoff notices new downloads and drives being plugged in on its own, and asks before quitting mid-sync.
 
 ## Installation
 

@@ -1,8 +1,9 @@
-//! The keyboard and pointer model. Keys become names ("j", "space", "escape", "pageup", ...)
-//! and `act` handles a name for the current view; ⌘ chords go to `command`. Buttons, menu items
-//! and rows call the same functions, so every way of doing a thing does the same thing.
+//! The keyboard and pointer model, as a Mac list app has it: arrows, Space, Tab, Escape and
+//! Return navigate; actions take ⌘ chords (`command`), which the menu bar shows; typing a
+//! letter starts a search. Buttons, menu items and rows call the same functions, so every way of
+//! doing a thing does the same thing.
 
-use rune::{Key, KeyEvent, Tx};
+use rune::{Key, KeyEvent, QuitResponse, Tx};
 
 use crate::logic;
 use crate::state::{AppView, Level, Pane, State};
@@ -14,9 +15,9 @@ const REFRESH_DEBOUNCE: f64 = 1.0;
 /// The search field's key.
 pub const SEARCH: &str = "search-field";
 
-/// A key event's name and whether Control was held, or None for keys the app ignores.
-pub fn key_name(ev: &KeyEvent) -> Option<(String, bool)> {
-    let ctrl = ev.mods.ctrl;
+/// A key event's name ("up", "space", "escape", "pageup", ...), or None for keys the app
+/// ignores. Text keys are not named: they start a search.
+pub fn key_name(ev: &KeyEvent) -> Option<String> {
     let name = match &ev.key {
         Key::Up => "up".into(),
         Key::Down => "down".into(),
@@ -32,29 +33,15 @@ pub fn key_name(ev: &KeyEvent) -> Option<(String, bool)> {
         Key::Backspace | Key::Delete => "delete".into(),
         Key::Function(n) => format!("f{n}"),
         Key::Text(t) if t == " " => "space".into(),
-        Key::Text(t) => {
-            let mut chars = t.chars();
-            let c = chars.next()?;
-            if chars.next().is_some() {
-                return None;
-            }
-            // A Control chord can arrive as its control character (Ctrl+T is U+0014).
-            if (c as u32) >= 1 && (c as u32) <= 26 {
-                return Some((((b'a' + c as u8 - 1) as char).to_string(), true));
-            }
-            c.to_lowercase().to_string()
-        }
-        // Off macOS a Control chord arrives as a command key.
-        Key::Command(c) if ctrl => c.to_string(),
         _ => return None,
     };
-    Some((name, ctrl))
+    Some(name)
 }
 
-/// The label the debug header shows for the last key ("Ctrl+t", "Cmd+r").
+/// The label the debug header shows for the last key ("Cmd+r", "Shift+down").
 fn key_label(name: &str, ev: &KeyEvent) -> String {
     let mut label = name.to_string();
-    if ev.mods.cmd && !ev.mods.ctrl {
+    if ev.mods.cmd {
         label = format!("Cmd+{label}");
     }
     if ev.mods.ctrl {
@@ -66,7 +53,7 @@ fn key_label(name: &str, ev: &KeyEvent) -> String {
     label
 }
 
-/// A ⌘ chord's letter, or None when ⌘ isn't held (or Control is: that's a Control chord).
+/// A ⌘ chord's key, or None when ⌘ isn't held.
 fn command_char(ev: &KeyEvent) -> Option<String> {
     if !ev.mods.cmd || ev.mods.ctrl {
         return None;
@@ -82,60 +69,117 @@ fn command_char(ev: &KeyEvent) -> Option<String> {
     }
 }
 
+/// Printable text typed with no modifier but Shift: it goes to the search field.
+fn typed_text(ev: &KeyEvent) -> Option<&str> {
+    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
+        return None;
+    }
+    match &ev.key {
+        Key::Text(t) if t != " " && t.chars().all(|c| !c.is_control()) => Some(t),
+        _ => None,
+    }
+}
+
 /// `AppSpec::on_key`.
 pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if let Some(c) = command_char(ev) {
         s.last_key = Some(format!("Cmd+{c}"));
         return command(s, &c, tx);
     }
-    let Some((mut name, mut ctrl)) = key_name(ev) else {
+    if let Some(text) = typed_text(ev) {
+        s.last_key = Some(text.to_string());
+        if s.view != AppView::Normal {
+            return false;
+        }
+        type_to_search(s, text, tx);
+        return true;
+    }
+    let Some(name) = key_name(ev) else {
         return false;
     };
-    // Ctrl+U and Ctrl+D page.
-    if ctrl && name == "u" {
-        name = "pageup".into();
-        ctrl = false;
-    } else if ctrl && name == "d" {
-        name = "pagedown".into();
-        ctrl = false;
-    }
     s.last_key = Some(key_label(&name, ev));
+    if ev.mods.ctrl || ev.mods.alt {
+        return false;
+    }
     if ev.mods.shift && s.view == AppView::Normal && matches!(name.as_str(), "up" | "down") {
+        s.keyboard_nav = true;
         extend_selection(s, if name == "up" { -1 } else { 1 });
         reveal(s, tx);
         return true;
     }
-    act(s, &name, ctrl, tx);
-    true
+    act(s, &name, tx)
+}
+
+/// A letter typed over the lists starts a search with it, as Finder's type-select and the
+/// Music app's search do.
+fn type_to_search(s: &mut State, text: &str, tx: &mut Tx) {
+    let end = s.search.text.len();
+    s.search.set_caret(end);
+    s.search.insert(text);
+    tx.focus(SEARCH, true);
 }
 
 /// A ⌘ chord, from the keyboard or a menu item. Returns whether it meant anything.
 pub fn command(s: &mut State, c: &str, tx: &mut Tx) -> bool {
-    match c {
-        "q" => quit(s, tx),
-        "." => logic::cancel_sync(s),
-        "," => open_themes(s),
-        "l" => open_debug(s),
-        _ if s.view != AppView::Normal => return false,
-        "a" => select_all(s, s.focused),
-        "f" => tx.focus(SEARCH, true),
-        "r" => refresh(s, tx),
-        "e" => logic::eject(s),
-        "d" => open_drives(s),
-        "return" => logic::sync_selected(s),
-        "delete" => logic::ask_delete(s),
-        "up" => move_cursor(s, isize::MIN / 2),
-        "down" => move_cursor(s, isize::MAX / 2),
+    match (s.view, c) {
+        (_, "q") => quit(s, tx),
+        (_, ".") => logic::cancel_sync(s),
+        (AppView::Normal | AppView::ThemeSelection, ",") => open_themes(s),
+        (AppView::Normal | AppView::Debug, "l") => toggle_debug(s),
+        (AppView::Confirm, "delete" | "return") => logic::delete_selected(s),
+        (AppView::QuitConfirm, "delete" | "return") => stop_and_quit(s),
+        (AppView::DriveSelection, "r") => logic::scan_for_drives(s),
+        (AppView::Normal, "a") => select_all(s, s.focused),
+        (AppView::Normal, "f") => tx.focus(SEARCH, true),
+        (AppView::Normal, "r") => refresh(s, tx),
+        (AppView::Normal, "e") => logic::eject(s),
+        (AppView::Normal, "d") => open_drives(s),
+        (AppView::Normal, "return") => logic::sync_selected(s),
+        (AppView::Normal, "delete") => logic::ask_delete(s),
+        (AppView::Normal, "up") => nav(s, isize::MIN / 2),
+        (AppView::Normal, "down") => nav(s, isize::MAX / 2),
         _ => return false,
     }
     reveal(s, tx);
     true
 }
 
+/// ⌘Q. Quitting mid-sync asks first: a half-copied episode is cleaned up only by a cancel.
 pub fn quit(s: &mut State, tx: &mut Tx) {
-    s.quit_requested = true;
+    if s.syncing() {
+        ask_quit(s);
+    } else {
+        s.quit_requested = true;
+        tx.quit();
+    }
+}
+
+/// `App::on_quit_request`: the Dock's Quit, the app menu's, or closing the window.
+pub fn quit_request(s: &mut State, _tx: &mut Tx) -> QuitResponse {
+    if s.syncing() {
+        ask_quit(s);
+        QuitResponse::Defer
+    } else {
+        s.quit_requested = true;
+        QuitResponse::Quit
+    }
+}
+
+fn ask_quit(s: &mut State) {
+    if s.quit_when_idle {
+        return;
+    }
+    if s.view == AppView::ThemeSelection {
+        s.theme = s.saved_theme.clone();
+    }
+    s.view = AppView::QuitConfirm;
+}
+
+/// "Stop and Quit": cancels the sync, then quits once it has cleaned up (`logic::poll`).
+pub fn stop_and_quit(s: &mut State) {
+    s.view = AppView::Normal;
     logic::cancel_sync(s);
-    tx.quit();
+    s.quit_when_idle = true;
 }
 
 pub fn row_key(pane: Pane, i: usize) -> String {
@@ -155,24 +199,39 @@ pub fn reveal(s: &State, tx: &mut Tx) {
             tx.scroll_into_view(format!("theme-item-{}", s.theme_menu_index))
         }
         AppView::Debug => tx.scroll_into_view(format!("debug-item-{}", s.debug_menu_index)),
-        AppView::Confirm => {}
+        AppView::Confirm | AppView::QuitConfirm => {}
     }
 }
 
-/// Handles a key name for the current view.
-pub fn act(s: &mut State, key: &str, ctrl: bool, tx: &mut Tx) {
-    match s.view {
+/// Handles a named key for the current view; returns whether it meant anything.
+pub fn act(s: &mut State, key: &str, tx: &mut Tx) -> bool {
+    let handled = match s.view {
+        AppView::Normal => normal(s, key, tx),
         AppView::ThemeSelection => theme_selection(s, key),
-        AppView::Normal => normal(s, key, ctrl, tx),
-        AppView::DriveSelection => drive_selection(s, key, ctrl),
-        AppView::Confirm => match key {
-            "return" | "y" => logic::delete_selected(s),
-            "escape" | "n" => s.view = AppView::Normal,
-            _ => {}
-        },
+        AppView::DriveSelection => drive_selection(s, key),
         AppView::Debug => debug(s, key, tx),
+        // A destructive or irreversible choice: Return and Escape both take the safe answer;
+        // the other takes ⌘⌫ (or ⌘↩) or a click.
+        AppView::Confirm | AppView::QuitConfirm => match key {
+            "return" | "escape" => {
+                close_overlay(s);
+                true
+            }
+            _ => false,
+        },
+    };
+    if handled {
+        reveal(s, tx);
     }
-    reveal(s, tx);
+    handled
+}
+
+/// Closes whatever is open over the window, as Escape does.
+pub fn close_overlay(s: &mut State) {
+    if s.view == AppView::ThemeSelection {
+        s.theme = s.saved_theme.clone();
+    }
+    s.view = AppView::Normal;
 }
 
 /// Moves the focused pane's cursor `delta` rows through the rows on screen.
@@ -193,6 +252,12 @@ pub fn move_cursor(s: &mut State, delta: isize) {
     *s.anchor_mut(pane) = Some(visible[next]);
 }
 
+/// A keyboard move: it also shows the cursor ring.
+fn nav(s: &mut State, delta: isize) {
+    s.keyboard_nav = true;
+    move_cursor(s, delta);
+}
+
 /// Shift+↑/↓: moves the cursor and selects every row it passes.
 fn extend_selection(s: &mut State, delta: isize) {
     let pane = s.focused;
@@ -206,7 +271,7 @@ fn extend_selection(s: &mut State, delta: isize) {
     select_range(s, pane, anchor, s.index(pane));
 }
 
-fn refresh(s: &mut State, tx: &mut Tx) {
+pub fn refresh(s: &mut State, tx: &mut Tx) {
     let now = tx.clock();
     if now - s.last_refresh >= REFRESH_DEBOUNCE {
         s.last_refresh = now;
@@ -214,54 +279,50 @@ fn refresh(s: &mut State, tx: &mut Tx) {
     }
 }
 
-fn normal(s: &mut State, key: &str, ctrl: bool, tx: &mut Tx) {
-    if ctrl {
-        match key {
-            "t" => open_themes(s),
-            "c" => quit(s, tx),
-            _ => {}
-        }
-        return;
+fn other(pane: Pane) -> Pane {
+    match pane {
+        Pane::Mac => Pane::Drive,
+        Pane::Drive => Pane::Mac,
     }
+}
+
+fn normal(s: &mut State, key: &str, _tx: &mut Tx) -> bool {
     let pane = s.focused;
+    let page = s.page_rows.max(1) as isize;
     match key {
         "f1" => open_debug(s),
-        "x" if s.debug_enabled => open_debug(s),
-        "up" | "k" => move_cursor(s, -1),
-        "down" | "j" => move_cursor(s, 1),
-        "pageup" => move_cursor(s, -(s.page_rows.max(1) as isize)),
-        "pagedown" => move_cursor(s, s.page_rows.max(1) as isize),
-        "home" => move_cursor(s, isize::MIN / 2),
-        "end" => move_cursor(s, isize::MAX / 2),
-        "left" | "h" => s.focused = Pane::Mac,
-        "right" | "l" => s.focused = Pane::Drive,
-        "tab" => {
-            s.focused = if pane == Pane::Mac {
-                Pane::Drive
-            } else {
-                Pane::Mac
-            }
+        "up" => nav(s, -1),
+        "down" => nav(s, 1),
+        "pageup" => nav(s, -page),
+        "pagedown" => nav(s, page),
+        "home" => nav(s, isize::MIN / 2),
+        "end" => nav(s, isize::MAX / 2),
+        "left" => focus_pane(s, Pane::Mac),
+        "right" => focus_pane(s, Pane::Drive),
+        "tab" => focus_pane(s, other(pane)),
+        "space" => {
+            s.keyboard_nav = true;
+            toggle_selection(s, pane, s.index(pane));
         }
-        "/" => tx.focus(SEARCH, true),
-        "f" => open_drives(s),
-        "r" => refresh(s, tx),
-        "e" => logic::eject(s),
-        "s" => logic::sync_selected(s),
         "return" if pane == Pane::Mac => logic::sync_selected(s),
-        "d" | "delete" => logic::ask_delete(s),
-        "space" => toggle_selection(s, pane, s.index(pane)),
-        "a" => toggle_all(s, pane),
+        "delete" if pane == Pane::Drive => logic::ask_delete(s),
         "escape" => {
-            if s.syncing() {
-                logic::cancel_sync(s);
-            } else if !s.search.text.is_empty() {
+            if !s.search.text.is_empty() {
                 clear_search(s);
-            } else {
+            } else if s.list(pane).iter().any(|e| e.selected) {
                 clear_selection(s, pane);
+            } else {
+                return false;
             }
         }
-        _ => {}
+        _ => return false,
     }
+    true
+}
+
+fn focus_pane(s: &mut State, pane: Pane) {
+    s.focused = pane;
+    s.keyboard_nav = true;
 }
 
 pub fn clear_search(s: &mut State) {
@@ -274,6 +335,7 @@ pub fn search_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
         return false;
     }
+    let page = s.page_rows.max(1) as isize;
     match &ev.key {
         Key::Escape => {
             if s.search.text.is_empty() {
@@ -282,11 +344,14 @@ pub fn search_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 clear_search(s);
             }
         }
-        Key::Up => move_cursor(s, -1),
-        Key::Down => move_cursor(s, 1),
-        Key::PageUp => move_cursor(s, -(s.page_rows.max(1) as isize)),
-        Key::PageDown => move_cursor(s, s.page_rows.max(1) as isize),
-        Key::Enter | Key::Tab => tx.blur(),
+        Key::Up => nav(s, -1),
+        Key::Down => nav(s, 1),
+        Key::PageUp => nav(s, -page),
+        Key::PageDown => nav(s, page),
+        Key::Enter | Key::Tab => {
+            s.keyboard_nav = true;
+            tx.blur();
+        }
         _ => return false,
     }
     reveal(s, tx);
@@ -294,7 +359,7 @@ pub fn search_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn open_drives(s: &mut State) {
-    if s.view != AppView::Normal || s.syncing() {
+    if s.view != AppView::Normal || s.busy() {
         return;
     }
     s.drive_menu_index = s
@@ -327,6 +392,14 @@ pub fn open_debug(s: &mut State) {
     s.reveal_pending = true;
 }
 
+fn toggle_debug(s: &mut State) {
+    if s.view == AppView::Debug {
+        s.view = AppView::Normal;
+    } else {
+        open_debug(s);
+    }
+}
+
 pub fn toggle_selection(s: &mut State, pane: Pane, i: usize) {
     if let Some(e) = s.list_mut(pane).get_mut(i) {
         e.selected = !e.selected;
@@ -354,6 +427,9 @@ pub fn select_all(s: &mut State, pane: Pane) {
 
 /// Selects every library episode on screen that isn't on the drive yet.
 pub fn select_new(s: &mut State) {
+    if s.current_drive.is_none() {
+        return;
+    }
     let visible = s.visible(Pane::Mac);
     for &i in &visible {
         if !s.mac[i].on_drive {
@@ -390,23 +466,45 @@ pub fn click_row(s: &mut State, pane: Pane, i: usize) {
     if s.view != AppView::Normal {
         return;
     }
+    s.keyboard_nav = false;
     s.focused = pane;
     s.set_index(pane, i);
     toggle_selection(s, pane, i);
 }
 
-/// A shift-click: selects from the last clicked row to this one.
+/// A shift-click: selects from the last clicked row to this one (or from the cursor, or the
+/// top, when that row is filtered away).
 pub fn shift_click_row(s: &mut State, pane: Pane, i: usize) {
     if s.view != AppView::Normal {
         return;
     }
+    s.keyboard_nav = false;
     s.focused = pane;
-    let anchor = s.anchor_mut(pane).unwrap_or(s.index(pane));
+    let visible = s.visible(pane);
+    let anchor = [*s.anchor_mut(pane), Some(s.index(pane))]
+        .into_iter()
+        .flatten()
+        .find(|a| visible.contains(a))
+        .or(visible.first().copied())
+        .unwrap_or(i);
     s.set_index(pane, i);
     select_range(s, pane, anchor, i);
+    *s.anchor_mut(pane) = Some(anchor);
 }
 
-/// Selects every library episode of `show` on screen.
+/// A right-click on a row that isn't selected selects only it, as Finder does, so the menu acts
+/// on what it was opened on.
+pub fn context_row(s: &mut State, pane: Pane, i: usize) {
+    s.keyboard_nav = false;
+    s.focused = pane;
+    s.set_index(pane, i);
+    if s.list(pane).get(i).is_some_and(|e| !e.selected) {
+        clear_selection(s, pane);
+        toggle_selection(s, pane, i);
+    }
+}
+
+/// Selects every episode of `show` on screen.
 pub fn select_show(s: &mut State, pane: Pane, show: &str) {
     let visible = s.visible(pane);
     let list = s.list_mut(pane);
@@ -417,24 +515,24 @@ pub fn select_show(s: &mut State, pane: Pane, show: &str) {
     }
 }
 
-fn theme_selection(s: &mut State, key: &str) {
+fn theme_selection(s: &mut State, key: &str) -> bool {
     match key {
         "escape" => {
-            s.theme = s.saved_theme.clone();
-            s.view = AppView::Normal;
-            return;
+            close_overlay(s);
+            return true;
         }
-        "up" | "k" => s.theme_menu_index = s.theme_menu_index.saturating_sub(1),
-        "down" | "j" => s.theme_menu_index = (s.theme_menu_index + 1).min(THEMES.len() - 1),
+        "up" => s.theme_menu_index = s.theme_menu_index.saturating_sub(1),
+        "down" => s.theme_menu_index = (s.theme_menu_index + 1).min(THEMES.len() - 1),
         "home" => s.theme_menu_index = 0,
         "end" => s.theme_menu_index = THEMES.len() - 1,
         "return" | "space" => {
             choose_theme(s, s.theme_menu_index);
-            return;
+            return true;
         }
-        _ => {}
+        _ => return false,
     }
     s.theme = THEMES[s.theme_menu_index].0.to_string();
+    true
 }
 
 pub fn choose_theme(s: &mut State, i: usize) {
@@ -454,48 +552,43 @@ pub fn preview_theme(s: &mut State, i: usize) {
 pub fn choose_drive(s: &mut State, i: usize) {
     if let Some(drive) = s.drives.get(i).cloned() {
         s.view = AppView::Normal;
-        if !s.syncing() {
-            logic::select_drive(s, drive);
-        }
+        logic::select_drive(s, drive);
     }
 }
 
-fn drive_selection(s: &mut State, key: &str, ctrl: bool) {
+fn drive_selection(s: &mut State, key: &str) -> bool {
     match key {
         "escape" => s.view = AppView::Normal,
-        "up" | "k" => s.drive_menu_index = s.drive_menu_index.saturating_sub(1),
-        "down" | "j" => {
+        "up" => s.drive_menu_index = s.drive_menu_index.saturating_sub(1),
+        "down" => {
             s.drive_menu_index = (s.drive_menu_index + 1).min(s.drives.len().saturating_sub(1))
         }
         "return" | "space" => choose_drive(s, s.drive_menu_index),
-        "r" => logic::scan_for_drives(s),
-        "f" if ctrl => {
-            if let Some(drive) = s.drives.get(s.drive_menu_index) {
-                let id = drive.id.clone();
-                logic::toggle_favorite(s, &id);
-            }
-        }
-        _ => {}
+        _ => return false,
     }
+    true
 }
 
-fn debug(s: &mut State, key: &str, tx: &mut Tx) {
+fn debug(s: &mut State, key: &str, tx: &mut Tx) -> bool {
     match key {
         "escape" => s.view = AppView::Normal,
-        "up" | "k" => s.debug_menu_index = s.debug_menu_index.saturating_sub(1),
-        "down" | "j" => {
+        "up" => s.debug_menu_index = s.debug_menu_index.saturating_sub(1),
+        "down" => {
             s.debug_menu_index =
                 (s.debug_menu_index + 1).min(s.debug_messages.len().saturating_sub(1))
         }
+        "home" => s.debug_menu_index = 0,
+        "end" => s.debug_menu_index = s.debug_messages.len().saturating_sub(1),
         "return" => copy_log_line(s, s.debug_menu_index, tx),
-        _ => {}
+        _ => return false,
     }
+    true
 }
 
 pub fn copy_log_line(s: &mut State, i: usize, tx: &mut Tx) {
     if let Some(m) = s.debug_messages.get(i) {
         tx.copy(m.message.clone());
-        s.log("Copied to clipboard", Level::Info);
+        s.notify("Copied the line to the clipboard", Level::Success, None);
     }
 }
 
@@ -514,5 +607,5 @@ pub fn copy_log(s: &mut State, tx: &mut Tx) {
         .collect::<Vec<_>>()
         .join("\n");
     tx.copy(text);
-    s.log("Copied the log to the clipboard", Level::Info);
+    s.notify("Copied the log to the clipboard", Level::Success, None);
 }

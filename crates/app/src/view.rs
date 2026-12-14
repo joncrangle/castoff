@@ -17,10 +17,10 @@ use crate::icons;
 use crate::keys::{self, SEARCH, row_key};
 use crate::logic;
 use crate::state::{AppView, DebugMessage, Level, Pane, State, ToastAction};
-use crate::theme::{Colors, THEMES};
+use crate::theme::{Colors, THEMES, is_light};
 
-/// Below this width the focused pane takes most of the room.
-const NARROW: f32 = 860.0;
+/// Below this window width the size column folds into each row's second line.
+const NARROW: f32 = 1000.0;
 /// An episode row's height, for paging.
 const ROW_H: f32 = 54.0;
 
@@ -40,17 +40,16 @@ fn mono(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size, weight).family(Family::SystemMono)
 }
 
-fn plural(n: usize, one: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {one}s")
-    }
-}
+use crate::logic::plural;
 
 /// Three dots breathing in turn.
 fn spinner(key: &str, color: Color) -> El {
-    let mut r = row().key(key.to_string()).gap(4.0).center_y();
+    let mut r = row()
+        .key(key.to_string())
+        .gap(4.0)
+        .center_y()
+        .role("status")
+        .label("Loading");
     for i in 0..3 {
         r = r.child(
             el().key(format!("dot{i}"))
@@ -173,8 +172,11 @@ fn checkbox(c: &Colors, key: &str, state: Check) -> El {
         .fill(if on { c.accent } else { Color::TRANSPARENT })
         .border(1.5, if on { c.accent } else { c.text_dim.alpha(0.7) })
         .cursor(Cursor::Pointer)
-        .role("checkbox")
-        .checked(state == Check::On);
+        .role("checkbox");
+    let b = match state {
+        Check::Mixed => b.checked_mixed(),
+        _ => b.checked(state == Check::On),
+    };
     match state {
         Check::On => b.child(icon(&icons::CHECK, 13.0).color(c.background)),
         Check::Mixed => b.child(icon(&icons::MINUS, 13.0).color(c.background)),
@@ -235,7 +237,7 @@ fn scroll_bar_style(c: &Colors) -> ScrollBarStyle {
 // The window
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let c = Colors::of(&s.theme);
+    let c = Colors::of(&s.theme, cx.system_dark());
     let size = cx
         .layout_size("root")
         .map_or((1100.0, 700.0), |[w, h]| (w, h));
@@ -253,19 +255,27 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     root = root
         .child(panes(s, &c, size.0))
         .child(action_bar(s, &c, size.0));
-    if let Some(t) = &s.toast {
-        root = root.child(toast(&c, t));
-    }
     match s.view {
         AppView::Normal => {}
         AppView::DriveSelection => {
             root = popover(root, &c, "drives", "drive-button", drive_menu(s, &c, size))
         }
         AppView::ThemeSelection => {
-            root = popover(root, &c, "themes", "theme-button", theme_menu(s, &c, size))
+            root = popover(
+                root,
+                &c,
+                "themes",
+                "theme-button",
+                theme_menu(s, &c, size, cx.system_dark()),
+            )
         }
         AppView::Confirm => root = dialog(root, &c, "confirm", confirm(s, &c)),
         AppView::Debug => root = dialog(root, &c, "debug", debug_log(s, &c, size)),
+        AppView::QuitConfirm => root = dialog(root, &c, "quit", quit_confirm(s, &c)),
+    }
+    // Over any dialog, so "Copied" shows while the log is open.
+    if let Some(t) = &s.toast {
+        root = root.child(toast(&c, t));
     }
     root
 }
@@ -317,7 +327,7 @@ fn toolbar(s: &State, c: &Colors, size: (f32, f32), inset: f32) -> El {
     }
 
     let busy = s.busy();
-    let refreshing = s.loading_mac || s.loading_drive;
+    let refreshing = s.refreshing();
     let right = row()
         .key("toolbar-right")
         .pr(14.0)
@@ -347,7 +357,7 @@ fn toolbar(s: &State, c: &Colors, size: (f32, f32), inset: f32) -> El {
                 &icons::REFRESH,
                 "Refresh",
                 &["⌘", "R"],
-                !s.syncing(),
+                !busy,
                 |s, tx| {
                     keys::command(s, "r", tx);
                 },
@@ -386,12 +396,12 @@ fn toolbar(s: &State, c: &Colors, size: (f32, f32), inset: f32) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .justify_center()
-                .child(search_field(s, c)),
+                .child(search_field(s, c, size.0)),
         )
         .child(right)
 }
 
-fn search_field(s: &State, c: &Colors) -> El {
+fn search_field(s: &State, c: &Colors, width: f32) -> El {
     let mut field = row()
         .key("search")
         .w_full()
@@ -416,7 +426,14 @@ fn search_field(s: &State, c: &Colors) -> El {
                 .min_w(0.0)
                 .color(c.text)
                 .caret(c.accent, c.accent.alpha(0.3))
-                .placeholder("Search episodes and shows", c.text_dim)
+                .placeholder(
+                    if width < NARROW {
+                        "Search"
+                    } else {
+                        "Search episodes and shows"
+                    },
+                    c.text_dim,
+                )
                 .label("Search episodes")
                 .on_edit(|s: &mut State| &mut s.search)
                 .on_input_key(keys::search_key),
@@ -460,19 +477,19 @@ fn drive_button(s: &State, c: &Colors) -> El {
         .role("button")
         .label("Choose drive")
         .help("Choose a drive")
-        .help_keys(["F"])
+        .help_keys(["⌘", "D"])
         .no_window_drag()
         .child(icon(&icons::DRIVE, 15.0).color(c.status_drive))
         .child(label(name, ts(13.0, 600.0), color).truncate())
         .child(icon(&icons::CHEVRON_DOWN, 13.0).color(c.text_dim));
-    if !s.syncing() {
+    if !s.busy() {
         b = b
             .hover(c.hover_strong)
             .press(c.press)
             .cursor(Cursor::Pointer)
             .on_press(|s: &mut State| keys::open_drives(s));
     } else {
-        b = b.disabled(true);
+        b = b.disabled(true).opacity(0.6);
     }
     b
 }
@@ -527,15 +544,7 @@ fn error_banner(s: &State, c: &Colors) -> El {
 // The lists
 
 fn panes(s: &State, c: &Colors, width: f32) -> El {
-    let (mac_grow, drive_grow) = if width <= NARROW {
-        if s.focused == Pane::Mac {
-            (7.0, 3.0)
-        } else {
-            (3.0, 7.0)
-        }
-    } else {
-        (1.0, 1.0)
-    };
+    let compact = width < NARROW;
     row()
         .key("panes")
         .w_full()
@@ -543,11 +552,11 @@ fn panes(s: &State, c: &Colors, width: f32) -> El {
         .min_h(0.0)
         .px(16.0)
         .gap(12.0)
-        .child(pane(s, c, Pane::Mac).grow(mac_grow))
-        .child(pane(s, c, Pane::Drive).grow(drive_grow))
+        .child(pane(s, c, Pane::Mac, compact).grow(1.0).flex_basis(0.0))
+        .child(pane(s, c, Pane::Drive, compact).grow(1.0).flex_basis(0.0))
 }
 
-fn pane(s: &State, c: &Colors, p: Pane) -> El {
+fn pane(s: &State, c: &Colors, p: Pane, compact: bool) -> El {
     let focused = s.focused == p;
     let key = match p {
         Pane::Mac => "mac",
@@ -577,15 +586,24 @@ fn pane(s: &State, c: &Colors, p: Pane) -> El {
         format!("{} of {}", visible.len(), plural(list.len(), "episode"))
     };
     if selected > 0 {
-        let bytes: u64 = list
-            .iter()
-            .filter(|e| e.selected)
-            .map(|e| e.file_size)
-            .sum();
-        counts = format!("{counts} · {selected} selected ({})", format_bytes(bytes));
+        counts = if compact {
+            format!("{selected} of {} selected", list.len())
+        } else {
+            format!("{counts} · {selected} selected")
+        };
+        if selected > shown_selected {
+            counts = format!("{counts} ({} hidden)", selected - shown_selected);
+        }
+    }
+    if loading && list.is_empty() {
+        counts = "Loading…".into();
     }
     if p == Pane::Drive && s.current_drive.is_none() {
-        counts = "Not connected".into();
+        counts = if s.scanning || s.loading_drive {
+            "Looking for drives…".into()
+        } else {
+            "Not connected".into()
+        };
     }
 
     let all_state = if shown_selected == 0 {
@@ -622,7 +640,7 @@ fn pane(s: &State, c: &Colors, p: Pane) -> El {
         .gap(12.0)
         .center_y()
         .child(all)
-        .child(icon(glyph, 15.0).color(c.text_secondary))
+        .children((!compact).then(|| icon(glyph, 15.0).color(c.text_secondary)))
         .child(
             col()
                 .key("title")
@@ -650,11 +668,12 @@ fn pane(s: &State, c: &Colors, p: Pane) -> El {
         let any_new = visible
             .iter()
             .any(|&i| !list[i].on_drive && !list[i].selected);
+        let any_synced = list.iter().any(|e| e.on_drive);
         head = head
             .child(chip(
                 c,
                 "select-new",
-                "Select new",
+                if compact { "New" } else { "Select new" },
                 false,
                 has_drive && any_new,
                 "Select every episode that isn't on the drive yet",
@@ -665,20 +684,31 @@ fn pane(s: &State, c: &Colors, p: Pane) -> El {
                 "hide-synced",
                 "Hide synced",
                 s.hide_synced,
-                has_drive,
+                s.hide_synced || (has_drive && any_synced),
                 "Hide episodes that are already on the drive",
-                |s, _| s.hide_synced = !s.hide_synced,
+                |s, _| logic::toggle_hide_synced(s),
             ));
     }
 
-    let body = if loading && list.is_empty() {
+    let looking = p == Pane::Drive && s.current_drive.is_none() && (s.scanning || s.loading_drive);
+    let body = if (loading && list.is_empty() && !(p == Pane::Drive && s.current_drive.is_none()))
+        || looking
+    {
         centered(
             &format!("{key}-loading"),
             col()
                 .gap(12.0)
                 .center()
                 .child(spinner("spinner", c.accent))
-                .child(label("Loading...", ts(13.0, 500.0), c.text_secondary)),
+                .child(label(
+                    if looking {
+                        "Looking for drives…"
+                    } else {
+                        "Loading…"
+                    },
+                    ts(13.0, 500.0),
+                    c.text_secondary,
+                )),
         )
     } else if visible.is_empty() {
         empty_state(s, c, p, key, glyph, list.is_empty())
@@ -687,14 +717,25 @@ fn pane(s: &State, c: &Colors, p: Pane) -> El {
         // glided there on the pane's spring would run its title over the size column on the way.
         let mut rows = col()
             .key(format!("{key}-rows"))
+            .role("listbox")
+            .label(title.clone())
             .w_full()
             .px(6.0)
             .py(6.0)
             .gap(2.0)
             .motion(Spring::NONE);
         let cursor = s.index(p);
+        let ring = focused && s.keyboard_nav && s.view == AppView::Normal;
         for &i in &visible {
-            rows = rows.child(episode_row(s, c, p, i, &list[i], focused && i == cursor));
+            rows = rows.child(episode_row(
+                s,
+                c,
+                p,
+                i,
+                &list[i],
+                ring && i == cursor,
+                compact,
+            ));
         }
         col()
             .key(format!("{key}-scroll"))
@@ -778,7 +819,7 @@ fn empty_state(
                     None,
                     Kind::Secondary,
                     true,
-                    |s, _| s.hide_synced = false,
+                    |s, _| logic::toggle_hide_synced(s),
                 )),
             )
         }
@@ -803,7 +844,7 @@ fn empty_state(
                     "Choose Drive",
                     Some(&icons::DRIVE),
                     Kind::Secondary,
-                    !s.syncing(),
+                    !s.busy(),
                     |s, _| keys::open_drives(s),
                 )),
             ),
@@ -850,6 +891,10 @@ fn centered(key: &str, content: El) -> El {
 
 /// An episode's second line: "show • date • duration".
 pub fn describe(ep: &Episode) -> String {
+    describe_parts(ep).join(" • ")
+}
+
+fn describe_parts(ep: &Episode) -> Vec<String> {
     let mut parts = vec![ep.show_name.clone()];
     if let Some(p) = ep.published.filter(|p| *p != 0) {
         parts.push(format_date(p));
@@ -857,14 +902,30 @@ pub fn describe(ep: &Episode) -> String {
     if ep.duration_secs > 0.0 {
         parts.push(format_duration(ep.duration_secs));
     }
-    parts.join(" • ")
+    parts
 }
 
-fn episode_row(s: &State, c: &Colors, p: Pane, i: usize, ep: &Episode, cursor: bool) -> El {
+fn episode_row(
+    s: &State,
+    c: &Colors,
+    p: Pane,
+    i: usize,
+    ep: &Episode,
+    cursor: bool,
+    compact: bool,
+) -> El {
     let sel = ep.selected;
     let check = checkbox(c, "check", if sel { Check::On } else { Check::Off })
-        .label("Select")
+        .label(format!("Select {}", ep.title))
         .on_press(move |s: &mut State| keys::click_row(s, p, i));
+    let mut spoken = vec![
+        ep.title.clone(),
+        ep.show_name.clone(),
+        format_bytes(ep.file_size),
+    ];
+    if p == Pane::Mac && ep.on_drive {
+        spoken.push("on the drive".into());
+    }
 
     let mut title = row().gap(8.0).center_y().min_w(0.0).child(
         label(ep.title.clone(), ts(13.5, 600.0), c.text)
@@ -919,7 +980,7 @@ fn episode_row(s: &State, c: &Colors, p: Pane, i: usize, ep: &Episode, cursor: b
         .cursor(Cursor::Pointer)
         .role("row")
         .a11y_selected(sel)
-        .label(ep.title.clone())
+        .label(spoken.join(", "))
         .on_press(move |s: &mut State| keys::click_row(s, p, i))
         .on_press_with(Mods::SHIFT, move |s: &mut State| {
             keys::shift_click_row(s, p, i)
@@ -936,12 +997,26 @@ fn episode_row(s: &State, c: &Colors, p: Pane, i: usize, ep: &Episode, cursor: b
                 .gap(3.0)
                 .child(title)
                 .child(
-                    label(describe(ep), ts(12.0, 450.0), c.text_secondary)
-                        .min_w(0.0)
-                        .truncate(),
+                    label(
+                        if compact {
+                            let mut parts = describe_parts(ep);
+                            parts.insert(1.min(parts.len()), format_bytes(ep.file_size));
+                            parts.join(" • ")
+                        } else {
+                            describe(ep)
+                        },
+                        ts(12.0, 450.0),
+                        c.text_secondary,
+                    )
+                    .min_w(0.0)
+                    .truncate(),
                 ),
         )
-        .child(label(format_bytes(ep.file_size), tnum(11.5, 500.0), c.text_dim).key("size"))
+        .children(
+            (!compact).then(|| {
+                label(format_bytes(ep.file_size), tnum(11.5, 500.0), c.text_dim).key("size")
+            }),
+        )
 }
 
 /// The right-click menu on a row.
@@ -952,8 +1027,11 @@ fn row_menu(s: &mut State, p: Pane, i: usize, at: PointerPress, tx: &mut Tx) {
     let Some(ep) = s.list(p).get(i).cloned() else {
         return;
     };
-    s.focused = p;
-    s.set_index(p, i);
+    keys::context_row(s, p, i);
+    let ep = Episode {
+        selected: true,
+        ..ep
+    };
     let selected = s.list(p).iter().filter(|e| e.selected).count();
     let mut menu = PopupMenu::new()
         .item(PopupItem::new(
@@ -975,7 +1053,7 @@ fn row_menu(s: &mut State, p: Pane, i: usize, at: PointerPress, tx: &mut Tx) {
                     _ => "Sync Selected".to_string(),
                 },
             )
-            .enabled(drive.is_some() && selected > 0 && !s.syncing()),
+            .enabled(s.can_change_drive() && s.to_copy().next().is_some()),
         ),
         Pane::Drive => menu.item(
             PopupItem::new(
@@ -983,7 +1061,7 @@ fn row_menu(s: &mut State, p: Pane, i: usize, at: PointerPress, tx: &mut Tx) {
                 format!("Delete {} from Drive…", plural(selected.max(1), "Episode")),
             )
             .destructive(true)
-            .enabled(selected > 0 && !s.busy()),
+            .enabled(selected > 0 && s.can_change_drive()),
         ),
     };
     menu = menu
@@ -1118,7 +1196,9 @@ fn action_bar(s: &State, c: &Colors, width: f32) -> El {
     let left = match &s.current_drive {
         Some(d) => storage_meter(s, c, d, (width * 0.28).clamp(140.0, 320.0)),
         None => label(
-            if s.drives.is_empty() {
+            if s.scanning || s.loading_drive {
+                "Looking for drives…"
+            } else if s.drives.is_empty() {
                 "Plug in a drive to sync episodes to it"
             } else {
                 "Choose a drive to sync episodes to"
@@ -1142,23 +1222,26 @@ fn action_bar(s: &State, c: &Colors, width: f32) -> El {
                 format!("Delete {}", to_delete),
                 Some(&icons::TRASH),
                 Kind::Secondary,
-                !s.busy(),
+                s.can_change_drive(),
                 |s, _| logic::ask_delete(s),
             )
             .help("Delete the selected episodes from the drive")
-            .help_keys(["⌫"]),
+            .help_keys(["⌘", "⌫"]),
         );
     }
-    let sync_label = match (selected, to_copy) {
-        (0, _) => "Sync".to_string(),
-        (_, 0) => "Already on drive".to_string(),
-        (_, n) => format!("Sync {}", plural(n, "episode")),
+    let sync_label = match to_copy {
+        0 => "Sync".to_string(),
+        n => format!("Sync {}", plural(n, "episode")),
     };
-    let can_sync = s.current_drive.is_some() && to_copy > 0 && s.shortfall().is_none() && !s.busy();
+    let can_sync = s.can_change_drive() && to_copy > 0 && s.shortfall().is_none();
     let help = if s.current_drive.is_none() {
         "Choose a drive first"
+    } else if s.loading_drive {
+        "Reading the drive…"
     } else if selected == 0 {
         "Select episodes in your library to copy them to the drive"
+    } else if to_copy == 0 {
+        "Everything selected is already on the drive"
     } else if s.shortfall().is_some() {
         "Not enough space on the drive"
     } else {
@@ -1215,10 +1298,7 @@ fn sync_progress(s: &State, c: &Colors) -> El {
     } else {
         p.current_file.as_str()
     };
-    let drive = s
-        .current_drive
-        .as_ref()
-        .map_or("drive", |d| d.name.as_str());
+    let drive = s.sync_drive.as_ref().map_or("drive", |d| d.name.as_str());
     let heading = if p.total_files > 0 {
         format!(
             "Copying {} of {} to {drive}",
@@ -1301,7 +1381,7 @@ fn sync_progress(s: &State, c: &Colors) -> El {
                 |s, _| logic::cancel_sync(s),
             )
             .help("Stop copying; partial files are removed")
-            .help_keys(["esc"]),
+            .help_keys(["⌘", "."]),
         )
 }
 
@@ -1309,7 +1389,8 @@ fn toast(c: &Colors, t: &crate::state::Toast) -> El {
     let (glyph, tint) = match t.level {
         Level::Error => (&icons::WARNING, c.error),
         Level::Warn => (&icons::WARNING, c.warning),
-        Level::Info => (&icons::INFO, c.success),
+        Level::Info => (&icons::INFO, c.status_app),
+        Level::Success => (&icons::CHECK, c.success),
     };
     let mut r = row()
         .key(format!("toast-{}", t.id))
@@ -1363,13 +1444,8 @@ fn toast(c: &Colors, t: &crate::state::Toast) -> El {
 // ---------------------------------------------------------------------------------------------
 // Menus and dialogs
 
-fn close_overlay(s: &mut State, tx: &mut Tx) {
-    let k = if s.view == AppView::Confirm {
-        "n"
-    } else {
-        "escape"
-    };
-    keys::act(s, k, false, tx);
+fn close_overlay(s: &mut State, _tx: &mut Tx) {
+    keys::close_overlay(s);
 }
 
 /// A menu under its toolbar button; a click anywhere else closes it.
@@ -1483,7 +1559,7 @@ fn drive_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
             "rescan",
             &icons::REFRESH,
             "Look for drives again",
-            &["R"],
+            &["⌘", "R"],
             true,
             |s, _| logic::scan_for_drives(s),
         )
@@ -1585,7 +1661,6 @@ fn drive_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
             } else {
                 "Make this a favourite, chosen automatically when connected"
             })
-            .help_keys(["⌃", "F"])
             .on_press(move |s: &mut State| logic::toggle_favorite(s, &id))
             .child(if fav {
                 icon(&icons::STAR, 15.0).color(c.footer_key)
@@ -1620,11 +1695,29 @@ fn drive_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
     p
 }
 
-fn theme_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
+fn section(c: &Colors, key: &str, title: &str) -> El {
+    label(title.to_string(), ts(11.0, 650.0).tracking(0.3), c.text_dim)
+        .key(key.to_string())
+        .pl(36.0)
+        .pt(8.0)
+        .pb(2.0)
+}
+
+fn theme_menu(s: &State, c: &Colors, size: (f32, f32), dark: bool) -> El {
     let mut rows = col().key("theme-items").w_full().gap(1.0).px(6.0).pb(6.0);
+    let mut last_group = "";
     for (i, (name, pal)) in THEMES.iter().enumerate() {
+        let group = match (i, is_light(pal)) {
+            (0, _) => "",
+            (_, true) => "Light",
+            (_, false) => "Dark",
+        };
+        if group != last_group {
+            rows = rows.child(section(c, &format!("section-{group}"), group));
+            last_group = group;
+        }
         let on = i == s.theme_menu_index;
-        let k = Colors::from_palette(pal);
+        let k = Colors::of(name, dark);
         let mut sw = row().key("swatches").gap(3.0).center_y();
         for col_ in [
             k.background,
@@ -1655,14 +1748,24 @@ fn theme_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
                     }),
                 ))
                 .child(
-                    label(
-                        name.to_string(),
-                        ts(13.0, if on { 650.0 } else { 550.0 }),
-                        c.text,
-                    )
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .truncate(),
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            label(
+                                name.to_string(),
+                                ts(13.0, if on { 650.0 } else { 550.0 }),
+                                c.text,
+                            )
+                            .min_w(0.0)
+                            .truncate(),
+                        )
+                        .children((i == 0).then(|| {
+                            label("Matches your Mac’s appearance", ts(11.0, 450.0), c.text_dim)
+                                .min_w(0.0)
+                                .truncate()
+                        })),
                 )
                 .child(sw),
         );
@@ -1678,7 +1781,7 @@ fn theme_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
             col()
                 .key("theme-scroll")
                 .w_full()
-                .max_h((size.1 * 0.7).max(160.0))
+                .max_h((size.1 - 130.0).max(160.0))
                 .min_h(0.0)
                 .scroll(ScrollSpec {
                     stick_bottom: false,
@@ -1763,9 +1866,115 @@ fn confirm(s: &State, c: &Colors) -> El {
         .child(
             label(
                 format!(
-                    "This frees {} and can't be undone. The episodes stay in Apple Podcasts.",
+                    "This frees {} on {drive} and can’t be undone.",
                     format_bytes(bytes)
                 ),
+                ts(12.5, 450.0),
+                c.text_secondary,
+            )
+            .w_full()
+            .wrap(),
+        )
+        .children((s.delete_orphans > 0).then(|| {
+            row()
+                .key("orphans")
+                .w_full()
+                .gap(8.0)
+                .px(10.0)
+                .py(8.0)
+                .radius(8.0)
+                .fill(c.warning.alpha(0.12))
+                .child(icon(&icons::WARNING, 14.0).color(c.warning))
+                .child(
+                    label(
+                        if s.delete_orphans == n {
+                            if n == 1 {
+                                "This episode isn’t in your Apple Podcasts downloads any more, so this is the only copy.".to_string()
+                            } else {
+                                "These episodes aren’t in your Apple Podcasts downloads any more, so these are the only copies.".to_string()
+                            }
+                        } else {
+                            format!(
+                                "{} of these {} in your Apple Podcasts downloads any more, so {} the only {}.",
+                                s.delete_orphans,
+                                if s.delete_orphans == 1 { "isn’t" } else { "aren’t" },
+                                if s.delete_orphans == 1 { "that’s" } else { "those are" },
+                                if s.delete_orphans == 1 { "copy" } else { "copies" },
+                            )
+                        },
+                        ts(12.0, 500.0),
+                        c.text,
+                    )
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+                )
+        }))
+        .child(
+            row()
+                .key("buttons")
+                .w_full()
+                .gap(10.0)
+                .justify_end()
+                .child(
+                    button(
+                        c,
+                        "no",
+                        "Cancel",
+                        None,
+                        Kind::Secondary,
+                        true,
+                        |s, _| keys::close_overlay(s),
+                    )
+                    .help_keys(["↩"]),
+                )
+                .child(
+                    button(
+                        c,
+                        "yes",
+                        "Delete",
+                        Some(&icons::TRASH),
+                        Kind::Danger,
+                        true,
+                        |s, _| logic::delete_selected(s),
+                    )
+                    .help("Delete from the drive")
+                    .help_keys(["⌘", "⌫"]),
+                ),
+        )
+}
+
+fn quit_confirm(s: &State, c: &Colors) -> El {
+    let p = &s.progress;
+    let drive = s
+        .sync_drive
+        .as_ref()
+        .map_or("the drive", |d| d.name.as_str());
+    let left = p.total_files.saturating_sub(p.files_done);
+    col()
+        .key("quit-panel")
+        .role("alertdialog")
+        .label("Stop syncing and quit?")
+        .w(440.0)
+        .max_w_full()
+        .padding(22.0)
+        .gap(16.0)
+        .child(dialog_title(
+            c,
+            &icons::WARNING,
+            c.warning,
+            "Stop syncing and quit?".to_string(),
+        ))
+        .child(
+            label(
+                if left > 0 {
+                    format!(
+                        "Castoff is still copying {} to {drive}. Quitting stops the sync and removes the half-copied file; what's done stays on the drive.",
+                        plural(left, "episode")
+                    )
+                } else {
+                    format!("Castoff is still copying to {drive}. Quitting stops the sync and removes the half-copied file.")
+                },
                 ts(12.5, 450.0),
                 c.text_secondary,
             )
@@ -1778,24 +1987,30 @@ fn confirm(s: &State, c: &Colors) -> El {
                 .w_full()
                 .gap(10.0)
                 .justify_end()
-                .child(button(
-                    c,
-                    "no",
-                    "Cancel",
-                    None,
-                    Kind::Secondary,
-                    true,
-                    |s, tx| keys::act(s, "n", false, tx),
-                ))
-                .child(button(
-                    c,
-                    "yes",
-                    "Delete",
-                    Some(&icons::TRASH),
-                    Kind::Danger,
-                    true,
-                    |s, tx| keys::act(s, "y", false, tx),
-                )),
+                .child(
+                    button(
+                        c,
+                        "keep-syncing",
+                        "Keep Syncing",
+                        None,
+                        Kind::Secondary,
+                        true,
+                        |s, _| keys::close_overlay(s),
+                    )
+                    .help_keys(["↩"]),
+                )
+                .child(
+                    button(
+                        c,
+                        "stop-and-quit",
+                        "Stop and Quit",
+                        None,
+                        Kind::Danger,
+                        true,
+                        |s, _| keys::stop_and_quit(s),
+                    )
+                    .help_keys(["⌘", "⌫"]),
+                ),
         )
 }
 
@@ -1803,7 +2018,7 @@ fn level_color(c: &Colors, level: Level) -> Color {
     match level {
         Level::Error => c.error,
         Level::Warn => c.warning,
-        Level::Info => c.text_secondary,
+        Level::Info | Level::Success => c.text_secondary,
     }
 }
 

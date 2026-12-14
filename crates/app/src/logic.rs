@@ -19,7 +19,7 @@ pub const DRIVE_WATCH_SECS: f64 = 2.0;
 /// How long a toast stays up.
 pub const TOAST_SECS: f64 = 5.0;
 
-fn plural(n: usize, one: &str) -> String {
+pub fn plural(n: usize, one: &str) -> String {
     if n == 1 {
         format!("1 {one}")
     } else {
@@ -47,7 +47,7 @@ pub fn boot(s: &mut State) {
             result: b.load_mac_episodes(),
         });
         emit.send(Msg::DrivesScanned {
-            reason: ScanReason::Full,
+            reason: ScanReason::Boot,
             result: b.scan_drives(),
         });
     });
@@ -66,30 +66,39 @@ pub fn scan_for_drives(s: &mut State) {
 
 pub fn load_drive(s: &mut State, drive: Drive) {
     s.loading_drive = true;
+    s.drive_generation += 1;
+    let generation = s.drive_generation;
     s.jobs.spawn(&s.backend, move |b, emit| {
         let result = b.scan_drive(&drive);
         emit.send(Msg::DriveLoaded {
             drive_id: drive.id.clone(),
+            generation,
             result,
         });
     });
 }
 
 pub fn select_drive(s: &mut State, drive: Drive) {
+    if s.busy() {
+        return;
+    }
     let changed = s.current_drive.as_ref().is_none_or(|d| d.id != drive.id);
     s.current_drive = Some(drive.clone());
     if changed {
         s.drive_eps.clear();
         s.drive_index = 0;
         s.drive_anchor = None;
+        s.eject_pending = false;
         unmark(&mut s.mac);
     }
     load_drive(s, drive);
 }
 
-/// Reloads the library (keeping the list on screen and its selection) and the current drive.
-fn load_library(s: &mut State) {
+/// Reloads the library, keeping the list on screen and its selection. A `quiet` reload (the
+/// library changed on disk) shows no spinner and logs only what changed.
+fn load_library(s: &mut State, quiet: bool) {
     s.loading_mac = true;
+    s.quiet_reload = quiet;
     s.mac_generation += 1;
     let generation = s.mac_generation;
     s.jobs.spawn(&s.backend, move |b, emit| {
@@ -103,11 +112,11 @@ fn load_library(s: &mut State) {
 }
 
 pub fn refresh(s: &mut State) {
-    if s.syncing() {
+    if s.busy() {
         return;
     }
     s.error.clear();
-    load_library(s);
+    load_library(s, false);
     match s.current_drive.clone() {
         Some(drive) => load_drive(s, drive),
         None => s.loading_drive = false,
@@ -117,13 +126,16 @@ pub fn refresh(s: &mut State) {
 }
 
 pub fn start_sync(s: &mut State, episodes: Vec<Episode>) {
-    if s.syncing() || episodes.is_empty() {
+    if episodes.is_empty() {
         return;
     }
     let Some(drive) = s.current_drive.clone() else {
-        s.error = "No drive selected".into();
+        s.notify("Choose a drive to sync to first", Level::Info, None);
         return;
     };
+    if !s.can_change_drive() {
+        return;
+    }
     if let Some(short) = s.shortfall() {
         s.notify(
             format!(
@@ -143,6 +155,7 @@ pub fn start_sync(s: &mut State, episodes: Vec<Episode>) {
     };
     let cancel = Arc::new(AtomicBool::new(false));
     s.sync_cancel = Some(cancel.clone());
+    s.sync_drive = Some(drive.clone());
     s.syncing_ids = episodes.iter().map(|e| e.id.clone()).collect();
     s.log(
         format!(
@@ -165,26 +178,40 @@ pub fn sync_selected(s: &mut State) {
 }
 
 pub fn cancel_sync(s: &mut State) {
-    if let Some(cancel) = &s.sync_cancel {
-        cancel.store(true, Ordering::SeqCst);
+    if let Some(cancel) = &s.sync_cancel
+        && !cancel.swap(true, Ordering::SeqCst)
+    {
         s.log("Cancelling sync...", Level::Info);
     }
 }
 
 /// Opens the delete confirmation when there is something to delete.
 pub fn ask_delete(s: &mut State) {
-    if !s.busy() && s.drive_eps.iter().any(|e| e.selected) {
-        s.view = AppView::Confirm;
+    let doomed = s.selected(Pane::Drive);
+    if doomed.is_empty() || !s.can_change_drive() {
+        return;
     }
+    // Which have no copy in the library, so are gone for good: a drive episode has one exactly
+    // when marking the library against it alone flags something.
+    let mut mac = s.mac.clone();
+    s.delete_orphans = doomed
+        .iter()
+        .filter(|d| {
+            unmark(&mut mac);
+            mark_on_drive(&mut mac, std::slice::from_ref(d));
+            !mac.iter().any(|e| e.on_drive)
+        })
+        .count();
+    s.view = AppView::Confirm;
 }
 
 pub fn delete_selected(s: &mut State) {
     let selected = s.selected(Pane::Drive);
     s.view = AppView::Normal;
-    if selected.is_empty() || s.busy() {
+    if selected.is_empty() || !s.can_change_drive() {
         return;
     }
-    s.loading_drive = true;
+    s.deleting = true;
     let count = selected.len();
     let bytes = selected.iter().map(|e| e.file_size).sum();
     s.log(
@@ -200,6 +227,7 @@ pub fn delete_selected(s: &mut State) {
     });
 }
 
+/// Ejects the current drive; while its list is loading, as soon as it has.
 pub fn eject(s: &mut State) {
     let Some(drive) = s.current_drive.clone() else {
         return;
@@ -207,6 +235,11 @@ pub fn eject(s: &mut State) {
     if s.busy() {
         return;
     }
+    if s.loading_drive {
+        s.eject_pending = true;
+        return;
+    }
+    s.eject_pending = false;
     s.ejecting = true;
     s.log(format!("Ejecting {}", drive.name), Level::Info);
     s.jobs.spawn(&s.backend, move |b, emit| {
@@ -243,6 +276,21 @@ pub fn toggle_favorite(s: &mut State, drive_id: &str) {
     save(s, "favorites");
 }
 
+/// Hiding synced episodes also drops them from the selection: a sync would skip them anyway,
+/// and a selection no one can see is a trap.
+pub fn toggle_hide_synced(s: &mut State) {
+    s.hide_synced = !s.hide_synced;
+    deselect_hidden(s);
+}
+
+fn deselect_hidden(s: &mut State) {
+    if s.hide_synced {
+        for e in s.mac.iter_mut().filter(|e| e.on_drive) {
+            e.selected = false;
+        }
+    }
+}
+
 fn unmark(mac: &mut [Episode]) {
     for e in mac.iter_mut() {
         e.on_drive = false;
@@ -253,6 +301,7 @@ fn remark(s: &mut State) {
     unmark(&mut s.mac);
     if s.current_drive.is_some() {
         mark_on_drive(&mut s.mac, &s.drive_eps);
+        deselect_hidden(s);
     }
 }
 
@@ -265,7 +314,8 @@ fn clamp(i: usize, len: usize) -> usize {
     if len == 0 { 0 } else { i.min(len - 1) }
 }
 
-/// Swaps in a freshly loaded list, keeping the selection and the cursor on the same episodes.
+/// Swaps in a freshly loaded list, keeping the selection, the cursor and the shift-click anchor
+/// on the same episodes.
 fn replace_list(s: &mut State, pane: Pane, mut fresh: Vec<Episode>) {
     let old = s.list(pane);
     let selected: HashSet<&str> = old
@@ -273,16 +323,21 @@ fn replace_list(s: &mut State, pane: Pane, mut fresh: Vec<Episode>) {
         .filter(|e| e.selected)
         .map(|e| e.id.as_str())
         .collect();
-    let cursor_id = old.get(s.index(pane)).map(|e| e.id.clone());
+    let id_at = |i: Option<usize>| i.and_then(|i| old.get(i)).map(|e| e.id.clone());
+    let cursor_id = id_at(Some(s.index(pane)));
+    let anchor_id = id_at(match pane {
+        Pane::Mac => s.mac_anchor,
+        Pane::Drive => s.drive_anchor,
+    });
     for e in fresh.iter_mut() {
         e.selected = selected.contains(e.id.as_str());
     }
-    let cursor = cursor_id
-        .and_then(|id| fresh.iter().position(|e| e.id == id))
-        .unwrap_or_else(|| clamp(s.index(pane), fresh.len()));
+    let find = |id: Option<String>| id.and_then(|id| fresh.iter().position(|e| e.id == id));
+    let cursor = find(cursor_id).unwrap_or_else(|| clamp(s.index(pane), fresh.len()));
+    let anchor = find(anchor_id);
     *s.list_mut(pane) = fresh;
     s.set_index(pane, cursor);
-    *s.anchor_mut(pane) = None;
+    *s.anchor_mut(pane) = anchor;
 }
 
 /// Applies one answer from a job.
@@ -304,24 +359,37 @@ pub fn apply(s: &mut State, msg: Msg) {
                 return;
             }
             s.loading_mac = false;
+            let quiet = std::mem::take(&mut s.quiet_reload);
+            s.library_version = version;
             match result {
                 Ok(episodes) => {
-                    s.log(
-                        format!("Loaded {} Mac episodes", episodes.len()),
-                        Level::Info,
-                    );
-                    s.library_version = version;
+                    if s.mac_load_failed {
+                        s.mac_load_failed = false;
+                        s.error.clear();
+                    }
+                    let same = episodes.len() == s.mac.len()
+                        && episodes.iter().zip(&s.mac).all(|(a, b)| a.id == b.id);
+                    if !(quiet && same) {
+                        s.log(
+                            format!("Loaded {} Mac episodes", episodes.len()),
+                            Level::Info,
+                        );
+                    }
                     replace_list(s, Pane::Mac, episodes);
                     remark(s);
                 }
                 Err(e) => {
-                    s.error = e.clone();
-                    s.log(e, Level::Error);
+                    // The next check retries, whatever the version says.
+                    s.mac_load_failed = true;
+                    if s.error != e {
+                        s.log(e.clone(), Level::Error);
+                    }
+                    s.error = e;
                 }
             }
         }
         Msg::DrivesScanned {
-            reason: ScanReason::Full,
+            reason: reason @ (ScanReason::Boot | ScanReason::Full),
             result,
         } => {
             s.scanning = false;
@@ -329,13 +397,22 @@ pub fn apply(s: &mut State, msg: Msg) {
                 Ok(mut drives) => {
                     sort_favorites_first(s, &mut drives);
                     s.log(format!("Found {} drives", drives.len()), Level::Info);
+                    let gone = s
+                        .current_drive
+                        .as_ref()
+                        .filter(|c| !drives.iter().any(|d| d.id == c.id))
+                        .map(|c| c.id.clone());
                     s.drives = drives;
+                    if let Some(id) = gone {
+                        s.log("The current drive is gone", Level::Info);
+                        drive_gone(s, &id);
+                    }
                     s.drive_menu_index = s
                         .current_drive
                         .as_ref()
                         .and_then(|c| s.drives.iter().position(|d| d.id == c.id))
                         .unwrap_or(0);
-                    if s.current_drive.is_none() {
+                    if reason == ScanReason::Boot && s.current_drive.is_none() {
                         let pick = s
                             .drives
                             .iter()
@@ -347,6 +424,9 @@ pub fn apply(s: &mut State, msg: Msg) {
                             None => s.loading_drive = false,
                         }
                     } else {
+                        if s.current_drive.is_none() {
+                            s.loading_drive = false;
+                        }
                         refresh_current(s);
                     }
                 }
@@ -368,8 +448,14 @@ pub fn apply(s: &mut State, msg: Msg) {
                 Err(e) => s.log(format!("Drive listener error: {e}"), Level::Error),
             }
         }
-        Msg::DriveLoaded { drive_id, result } => {
-            if s.current_drive.as_ref().is_none_or(|d| d.id != drive_id) {
+        Msg::DriveLoaded {
+            drive_id,
+            generation,
+            result,
+        } => {
+            if generation != s.drive_generation
+                || s.current_drive.as_ref().is_none_or(|d| d.id != drive_id)
+            {
                 return;
             }
             s.loading_drive = false;
@@ -389,6 +475,9 @@ pub fn apply(s: &mut State, msg: Msg) {
                     remark(s);
                 }
             }
+            if s.eject_pending {
+                eject(s);
+            }
         }
         Msg::SyncProgress(p) => {
             if s.syncing() {
@@ -401,6 +490,7 @@ pub fn apply(s: &mut State, msg: Msg) {
             bytes,
             result,
         } => {
+            s.deleting = false;
             match result {
                 Ok(()) => {
                     s.log(format!("Deleted {}", plural(count, "file")), Level::Info);
@@ -410,7 +500,7 @@ pub fn apply(s: &mut State, msg: Msg) {
                             plural(count, "episode"),
                             format_bytes(bytes)
                         ),
-                        Level::Info,
+                        Level::Success,
                         None,
                     );
                 }
@@ -419,12 +509,13 @@ pub fn apply(s: &mut State, msg: Msg) {
                     s.log(e, Level::Error);
                 }
             }
+            for e in s.drive_eps.iter_mut() {
+                e.selected = false;
+            }
+            s.drive_anchor = None;
             match s.current_drive.clone() {
                 Some(drive) => load_drive(s, drive),
                 None => s.loading_drive = false,
-            }
-            for e in s.drive_eps.iter_mut() {
-                e.selected = false;
             }
             s.next_drive_watch = 0.0;
         }
@@ -439,7 +530,7 @@ pub fn apply(s: &mut State, msg: Msg) {
                     s.log(format!("Ejected {name}"), Level::Info);
                     s.notify(
                         format!("{name} was ejected. It's safe to unplug."),
-                        Level::Info,
+                        Level::Success,
                         None,
                     );
                     drive_gone(s, &drive_id);
@@ -452,13 +543,9 @@ pub fn apply(s: &mut State, msg: Msg) {
         }
         Msg::LibraryVersion(version) => {
             s.library_check_in_flight = false;
-            if version.is_some()
-                && version != s.library_version
-                && !s.loading_mac
-                && s.library_version.is_some()
-            {
-                s.log("The Podcasts library changed; reloading", Level::Info);
-                load_library(s);
+            let changed = version.is_some() && version != s.library_version;
+            if (changed || s.mac_load_failed) && !s.loading_mac && !s.syncing() {
+                load_library(s, true);
             }
         }
         Msg::Saved { what, result } => match result {
@@ -471,10 +558,16 @@ pub fn apply(s: &mut State, msg: Msg) {
 fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
     s.sync_cancel = None;
     let ids: HashSet<String> = std::mem::take(&mut s.syncing_ids).into_iter().collect();
-    let name = s
-        .current_drive
+    let target = s.sync_drive.take();
+    let name = target
         .as_ref()
         .map_or_else(|| "the drive".to_string(), |d| d.name.clone());
+    // Eject is offered only while the drive synced to is still the current one.
+    let eject = target
+        .as_ref()
+        .zip(s.current_drive.as_ref())
+        .is_some_and(|(t, c)| t.id == c.id)
+        .then_some(ToastAction::Eject);
     let finished = match result {
         Ok(SyncOutcome::Complete { copied, failed }) => {
             s.log(
@@ -497,8 +590,8 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
             } else {
                 s.notify(
                     format!("Copied {} to {name}", plural(copied, "episode")),
-                    Level::Info,
-                    Some(ToastAction::Eject),
+                    Level::Success,
+                    eject,
                 );
             }
             true
@@ -508,7 +601,7 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
             s.notify(
                 format!("Everything selected is already on {name}"),
                 Level::Info,
-                Some(ToastAction::Eject),
+                eject,
             );
             true
         }
@@ -524,9 +617,6 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
         }
     };
     if finished {
-        if let Some(drive) = s.current_drive.clone() {
-            load_drive(s, drive);
-        }
         // Only what was synced: anything picked while it ran stays picked.
         for e in s.mac.iter_mut() {
             if ids.contains(&e.id) {
@@ -534,8 +624,12 @@ fn sync_done(s: &mut State, result: Result<SyncOutcome, String>) {
             }
         }
         s.mac_anchor = None;
-        s.next_drive_watch = 0.0;
     }
+    // Even a cancelled or failed sync may have copied some files.
+    if let Some(drive) = s.current_drive.clone() {
+        load_drive(s, drive);
+    }
+    s.next_drive_watch = 0.0;
 }
 
 /// Copies fresh details (free space) of the current drive from `s.drives`.
@@ -556,7 +650,13 @@ fn drive_gone(s: &mut State, drive_id: &str) {
         s.drive_index = 0;
         s.drive_anchor = None;
         s.loading_drive = false;
+        s.eject_pending = false;
+        // Drops the answer of a load still in flight.
+        s.drive_generation += 1;
         unmark(&mut s.mac);
+        if s.view == AppView::Confirm {
+            s.view = AppView::Normal;
+        }
     }
     s.drive_menu_index = clamp(s.drive_menu_index, s.drives.len());
 }
@@ -597,7 +697,8 @@ fn watch_answer(s: &mut State, now: Vec<Drive>) {
             format!("Drive appeared: {} ({})", drive.name, drive.id),
             Level::Info,
         );
-        if s.current_drive.is_none() {
+        // Never switch drives under a running sync, delete or eject.
+        if s.current_drive.is_none() && !s.busy() {
             select_drive(s, drive);
         }
     }
@@ -606,17 +707,22 @@ fn watch_answer(s: &mut State, now: Vec<Drive>) {
 
 /// Keeps each pane's cursor on a row that's on screen when the search or filter changes.
 fn fit_cursors(s: &mut State, tx: &mut Tx) -> bool {
-    let query = s.query();
-    if query == s.last_query {
+    let filter = (s.query(), s.hide_synced);
+    if filter == s.last_filter {
         return false;
     }
-    s.last_query = query;
+    s.last_filter = filter;
     for pane in [Pane::Mac, Pane::Drive] {
         let visible = s.visible(pane);
-        if let Some(&first) = visible.first() {
+        if !visible.contains(&s.index(pane))
+            && let Some(&first) = visible.first()
+        {
             s.set_index(pane, first);
         }
-        *s.anchor_mut(pane) = None;
+        let anchor = *s.anchor_mut(pane);
+        if anchor.is_some_and(|a| !visible.contains(&a)) {
+            *s.anchor_mut(pane) = None;
+        }
         tx.scroll_into_view(crate::keys::row_key(pane, s.index(pane)));
     }
     true
@@ -658,6 +764,11 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             }
             changed = true;
         }
+    }
+    if s.quit_when_idle && !s.syncing() {
+        s.quit_when_idle = false;
+        s.quit_requested = true;
+        tx.quit();
     }
     changed |= fit_cursors(s, tx);
     if let Some(t) = &mut s.toast {
@@ -703,5 +814,6 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             (s.next_drive_watch - clock).max(0.05),
         ));
     }
+    crate::menus::sync(s);
     changed
 }

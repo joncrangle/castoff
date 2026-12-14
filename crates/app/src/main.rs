@@ -8,6 +8,7 @@ mod demo;
 mod icons;
 mod keys;
 mod logic;
+mod menus;
 mod state;
 mod theme;
 mod view;
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use castoff_core::{Backend, LiveBackend, Settings, TransferProgress};
-use rune::{AppSpec, MenuItem, Tx, Waker};
+use rune::{AppSpec, Waker};
 
 use crate::demo::{DemoBackend, Timing};
 use crate::state::{AppView, DebugMessage, Level, Pane, State, ToastAction};
@@ -152,6 +153,7 @@ const SCENES: &[Scene] = &[
         s.watch_drives = false;
         s.loading_mac = true;
         s.loading_drive = true;
+        s.scanning = true;
     }),
     ("no-drive", |s| {
         let b = DemoBackend::instant();
@@ -201,6 +203,7 @@ const SCENES: &[Scene] = &[
         settle(s);
         select_some(s, Pane::Mac, &[0, 1, 2, 3, 4]);
         s.sync_cancel = Some(Arc::new(AtomicBool::new(false)));
+        s.sync_drive = s.current_drive.clone();
         s.progress = TransferProgress {
             current_file: "Ep. 212 — The Radio Telescope in the Desert.mp3".into(),
             files_done: 2,
@@ -233,16 +236,36 @@ const SCENES: &[Scene] = &[
         settle(s);
         s.notify(
             "Copied 3 episodes to WALKMAN",
-            Level::Info,
+            Level::Success,
             Some(ToastAction::Eject),
         );
+    }),
+    ("quit-confirm", |s| {
+        settle(s);
+        select_some(s, Pane::Mac, &[0, 1, 2]);
+        s.sync_cancel = Some(Arc::new(AtomicBool::new(false)));
+        s.sync_drive = s.current_drive.clone();
+        s.progress = TransferProgress {
+            current_file: "Ep. 212 — The Radio Telescope in the Desert.mp3".into(),
+            files_done: 1,
+            total_files: 3,
+            bytes_transferred: 61_400_000,
+            total_bytes: 190_700_000,
+            speed: 38_200_000.0,
+        };
+        s.view = AppView::QuitConfirm;
+    }),
+    ("narrow", |s| {
+        settle(s);
+        s.mac_index = 1;
+        select_some(s, Pane::Mac, &[1, 4]);
     }),
     ("confirm-delete", |s| {
         settle(s);
         s.focused = Pane::Drive;
         s.drive_index = 1;
         select_some(s, Pane::Drive, &[1, 4]);
-        s.view = AppView::Confirm;
+        logic::ask_delete(s);
     }),
     ("theme-picker", |s| {
         settle(s);
@@ -265,7 +288,7 @@ const SCENES: &[Scene] = &[
     ("debug-mode", |s| {
         settle(s);
         s.debug_enabled = true;
-        s.last_key = Some("Ctrl+t".into());
+        s.last_key = Some("Cmd+,".into());
     }),
     ("theme-gruvbox", |s| theme_scene(s, "Gruvbox")),
     ("theme-nord", |s| theme_scene(s, "Nord")),
@@ -273,118 +296,11 @@ const SCENES: &[Scene] = &[
     ("theme-rose-pine", |s| theme_scene(s, "Rosé Pine")),
     ("theme-system", |s| theme_scene(s, "System")),
     ("theme-zenburn", |s| theme_scene(s, "Zenburn")),
+    ("theme-latte", |s| theme_scene(s, "Catppuccin Latte")),
+    ("theme-solarized-light", |s| {
+        theme_scene(s, "Solarized Light")
+    }),
 ];
-
-/// A menu item that runs a ⌘ chord's action. Its key equivalent reaches the window first
-/// (`keys_first`), so ⌘A and ⌘⌫ still edit the search field while it has focus, and the item
-/// runs only for a chord nothing else took.
-fn menu(
-    title: &str,
-    menu: &str,
-    action: fn(&mut State, &mut Tx),
-    shortcut: Option<&str>,
-) -> MenuItem<State> {
-    let mut item = MenuItem::new(title, action)
-        .menu(menu)
-        .id(title)
-        .keys_first();
-    if let Some(sc) = shortcut {
-        item = item.key_equivalent(sc.parse().expect("a valid shortcut"));
-    }
-    item
-}
-
-fn menus(app: rune::App<State>) -> rune::App<State> {
-    let items = [
-        menu(
-            "Find…",
-            "Episodes",
-            |s, tx| {
-                keys::command(s, "f", tx);
-            },
-            Some("mod+f"),
-        ),
-        menu(
-            "Select All",
-            "Episodes",
-            |s, tx| {
-                keys::command(s, "a", tx);
-            },
-            Some("mod+a"),
-        ),
-        menu(
-            "Select New Episodes",
-            "Episodes",
-            |s, _| keys::select_new(s),
-            None,
-        ),
-        menu(
-            "Sync Selected",
-            "Episodes",
-            |s, tx| {
-                keys::command(s, "return", tx);
-            },
-            Some("mod+enter"),
-        ),
-        menu(
-            "Delete Selected from Drive…",
-            "Episodes",
-            |s, tx| {
-                keys::command(s, "delete", tx);
-            },
-            Some("mod+backspace"),
-        ),
-        menu(
-            "Refresh",
-            "Episodes",
-            |s, tx| {
-                keys::command(s, "r", tx);
-            },
-            Some("mod+r"),
-        ),
-        menu(
-            "Choose Drive…",
-            "Drive",
-            |s, tx| {
-                keys::command(s, "d", tx);
-            },
-            Some("mod+d"),
-        ),
-        menu(
-            "Eject",
-            "Drive",
-            |s, tx| {
-                keys::command(s, "e", tx);
-            },
-            Some("mod+e"),
-        ),
-        menu(
-            "Cancel Sync",
-            "Drive",
-            |s, tx| {
-                keys::command(s, ".", tx);
-            },
-            Some("mod+."),
-        ),
-        menu(
-            "Theme…",
-            "View",
-            |s, tx| {
-                keys::command(s, ",", tx);
-            },
-            Some("mod+,"),
-        ),
-        menu(
-            "Activity Log",
-            "View",
-            |s, tx| {
-                keys::command(s, "l", tx);
-            },
-            Some("mod+l"),
-        ),
-    ];
-    items.into_iter().fold(app, |app, item| app.menu_item(item))
-}
 
 pub fn spec() -> AppSpec<State> {
     AppSpec {
@@ -392,7 +308,7 @@ pub fn spec() -> AppSpec<State> {
         setup: Some(setup),
         poll: Some(logic::poll),
         on_key: Some(keys::on_key),
-        min_size: Some((640.0, 440.0)),
+        min_size: Some((760.0, 480.0)),
         ..AppSpec::new("Castoff", (1180.0, 760.0), init, view::view)
     }
 }
@@ -410,5 +326,5 @@ fn main() {
         traffic_lights: Some((18.0, 19.0)),
         ..rune::Chrome::DEFAULT
     });
-    menus(app).run();
+    menus::install(app.on_quit_request(keys::quit_request)).run();
 }

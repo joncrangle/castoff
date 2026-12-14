@@ -23,6 +23,8 @@ pub enum AppView {
     ThemeSelection,
     /// The activity log dialog.
     Debug,
+    /// "Stop syncing and quit?", when quitting during a sync.
+    QuitConfirm,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +35,8 @@ pub enum Pane {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
+    /// Something finished as asked (toasts only; logged as info).
+    Success,
     Info,
     Warn,
     Error,
@@ -80,6 +84,7 @@ pub enum Msg {
     },
     DriveLoaded {
         drive_id: String,
+        generation: u64,
         result: Result<Vec<Episode>, String>,
     },
     SyncProgress(TransferProgress),
@@ -105,7 +110,9 @@ pub enum Msg {
 /// Why drives were scanned, which decides what the answer does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScanReason {
-    /// Startup or the drive selector: replace the list (favourites first) and auto-select.
+    /// Startup: replace the list (favourites first) and choose a drive.
+    Boot,
+    /// The drive menu: replace the list.
     Full,
     /// The periodic check for drives appearing and disappearing.
     Watch,
@@ -212,7 +219,25 @@ pub struct State {
     /// The toolbar's search field; filters both lists by title and show.
     pub search: TextEdit,
     /// The query the cursors were last fitted to, to notice the search changing.
-    pub last_query: String,
+    pub last_filter: (String, bool),
+    /// The cursor row is drawn only after keyboard navigation; a click hides it, as AppKit does.
+    pub keyboard_nav: bool,
+    /// A delete is running.
+    pub deleting: bool,
+    /// Drive loads answer with this; an older answer is dropped.
+    pub drive_generation: u64,
+    /// Eject as soon as the drive load in flight finishes.
+    pub eject_pending: bool,
+    /// The drive the running sync copies to.
+    pub sync_drive: Option<Drive>,
+    /// Quit once the cancelled sync has cleaned up.
+    pub quit_when_idle: bool,
+    /// The last library load failed; the next check retries it.
+    pub mac_load_failed: bool,
+    /// The library load in flight is a background reload: no spinner.
+    pub quiet_reload: bool,
+    /// Drive episodes in the pending delete that aren't in the library, so are gone for good.
+    pub delete_orphans: usize,
     /// Library list: hide episodes that are already on the drive.
     pub hide_synced: bool,
     /// Where a shift-click range starts, per pane (an index into the full list).
@@ -278,7 +303,16 @@ impl State {
             favorites: Vec::new(),
             debug_enabled: false,
             search: TextEdit::default(),
-            last_query: String::new(),
+            last_filter: (String::new(), false),
+            keyboard_nav: false,
+            deleting: false,
+            drive_generation: 0,
+            eject_pending: false,
+            sync_drive: None,
+            quit_when_idle: false,
+            mac_load_failed: false,
+            quiet_reload: false,
+            delete_orphans: 0,
             hide_synced: false,
             mac_anchor: None,
             drive_anchor: None,
@@ -339,7 +373,17 @@ impl State {
 
     /// Anything that changes the drive is running: a sync, a delete or an eject.
     pub fn busy(&self) -> bool {
-        self.syncing() || self.ejecting || (self.loading_drive && self.current_drive.is_some())
+        self.syncing() || self.ejecting || self.deleting
+    }
+
+    /// Sync and delete need the drive's list to be current (it decides what's "on drive").
+    pub fn can_change_drive(&self) -> bool {
+        self.current_drive.is_some() && !self.busy() && !self.loading_drive
+    }
+
+    /// The library is loading because the user asked (shown as a spinner).
+    pub fn refreshing(&self) -> bool {
+        (self.loading_mac && !self.quiet_reload) || self.loading_drive || self.scanning
     }
 
     pub fn query(&self) -> String {
