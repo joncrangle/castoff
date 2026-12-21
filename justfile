@@ -75,7 +75,8 @@ clean:
     rm -rf out
 
 # Record assets/demo.gif headlessly from assets/demo.json (needs ffmpeg)
-demo-gif: build
+demo-gif:
+    cargo build -p castoff --features keys-overlay
     rm -rf out/demo-frames
     target/debug/castoff --script assets/demo.json --out out/demo-frames --every 6 --size 1100x700 --scale 1 --keys bottom-right
     ffmpeg -y -loglevel error -framerate 10 -pattern_type glob -i "out/demo-frames/frame_*.png" -vf "split[a][b];[a]palettegen=max_colors=128:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" assets/demo.gif
