@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/joncrangle/castoff/compare/v0.2.0...v0.2.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* match episodes by date and flush once per file ([#8](https://github.com/joncrangle/castoff/issues/8)) ([cc4b095](https://github.com/joncrangle/castoff/commit/cc4b095bbc085803e26d2abb2439f4a0915a70c6))
+
 ## [0.2.0](https://github.com/joncrangle/castoff/compare/v0.1.0...v0.2.0) (2026-12-14)
 
 
