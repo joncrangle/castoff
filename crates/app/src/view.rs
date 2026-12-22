@@ -1954,7 +1954,7 @@ fn drive_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
     for (i, d) in s.drives.iter().enumerate() {
         let on = i == s.drive_menu_index;
         let current = s.current_drive.as_ref().is_some_and(|x| x.id == d.id);
-        let fav = s.is_favorite(&d.id);
+        let fav = s.is_favorite(d);
         let used = d
             .free_space
             .map(|f| 1.0 - f as f32 / d.total_space.max(1) as f32);

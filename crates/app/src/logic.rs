@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use castoff_core::format::format_bytes;
-use castoff_core::{Drive, Episode, SyncOutcome, TransferProgress, mark_on_drive};
+use castoff_core::{
+    Drive, Episode, SyncOutcome, TransferProgress, count_only_on_drive, mark_on_drive,
+};
 use rune::Tx;
 
 use crate::state::{
@@ -224,17 +226,8 @@ pub fn ask_delete_these(s: &mut State, doomed: Vec<Episode>) {
         s.notify(why, Level::Info, None);
         return;
     }
-    // Which have no copy in the library, so are gone for good: a drive episode has one exactly
-    // when marking the library against it alone flags something.
-    let mut mac = s.mac.clone();
-    s.delete_orphans = doomed
-        .iter()
-        .filter(|d| {
-            unmark(&mut mac);
-            mark_on_drive(&mut mac, std::slice::from_ref(d));
-            !mac.iter().any(|e| e.on_drive)
-        })
-        .count();
+    // Those with no copy in the library are gone for good.
+    s.delete_orphans = count_only_on_drive(&doomed, &s.mac);
     s.doomed = doomed;
     s.doomed_drive = s.current_drive.clone();
     s.view = AppView::Confirm;
@@ -319,11 +312,12 @@ fn start_eject(s: &mut State, drive: Drive) {
 }
 
 fn save(s: &mut State, what: &'static str) {
-    let settings = s.settings();
+    s.saver.set(s.settings());
+    let saver = s.saver.clone();
     s.jobs.spawn(&s.backend, move |b, emit| {
         emit.send(Msg::Saved {
             what,
-            result: b.save_settings(&settings),
+            result: saver.save(b),
         });
     });
 }
@@ -335,10 +329,13 @@ pub fn save_theme(s: &mut State, name: &str) {
 }
 
 pub fn toggle_favorite(s: &mut State, drive_id: &str) {
-    if let Some(i) = s.favorites.iter().position(|f| f == drive_id) {
-        s.favorites.remove(i);
+    let Some(drive) = s.drives.iter().find(|d| d.id == drive_id).cloned() else {
+        return;
+    };
+    if s.is_favorite(&drive) {
+        s.favorites.retain(|f| *f != drive.name && *f != drive.id);
     } else {
-        s.favorites.push(drive_id.to_string());
+        s.favorites.push(drive.name);
     }
     save(s, "favorites");
 }
@@ -372,9 +369,9 @@ fn remark(s: &mut State) {
     }
 }
 
-/// Favourites first, otherwise in scan order (a stable sort).
+/// Favourites first, in their order, then the rest in scan order (a stable sort).
 fn sort_favorites_first(s: &State, drives: &mut [Drive]) {
-    drives.sort_by_key(|d| !s.is_favorite(&d.id));
+    drives.sort_by_key(|d| s.favorite_rank(d).unwrap_or(usize::MAX));
 }
 
 fn clamp(i: usize, len: usize) -> usize {
@@ -493,7 +490,7 @@ pub fn apply(s: &mut State, msg: Msg) {
                         let pick = s
                             .drives
                             .iter()
-                            .find(|d| s.is_favorite(&d.id))
+                            .find(|d| s.is_favorite(d))
                             .or(s.drives.first())
                             .cloned();
                         match pick {
@@ -858,13 +855,17 @@ fn watch_answer(s: &mut State, now: Vec<Drive>) {
     // A drive that appears is chosen when none is. A favourite also takes over from a drive
     // that isn't one, but only one picked automatically, with nothing checked and nothing open:
     // never from under the user. Never under a running sync, delete or eject.
-    let favourite = new.iter().find(|d| s.is_favorite(&d.id)).cloned();
+    let favourite = new
+        .iter()
+        .filter(|d| s.is_favorite(d))
+        .min_by_key(|d| s.favorite_rank(d))
+        .cloned();
     let idle = s.view == AppView::Normal
         && !s.mac.iter().any(|e| e.selected)
         && !s.drive_eps.iter().any(|e| e.selected);
     let pick = match &s.current_drive {
         None => favourite.or_else(|| new.first().cloned()),
-        Some(cur) if !s.is_favorite(&cur.id) && !s.drive_picked && idle => favourite,
+        Some(cur) if !s.is_favorite(cur) && !s.drive_picked && idle => favourite,
         Some(_) => None,
     };
     if let Some(drive) = pick

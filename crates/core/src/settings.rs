@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value};
 
@@ -146,6 +147,20 @@ pub fn load_settings_from(path: &Path) -> Settings {
         .unwrap_or_default()
 }
 
+/// The file `path` leads to when it is a symlink (even to a file that doesn't exist yet), as in a
+/// dotfiles setup, so saving replaces that file and not the link.
+fn follow_links(path: &Path) -> PathBuf {
+    let mut path = path.to_path_buf();
+    // Bounded, as a link can lead back to itself.
+    for _ in 0..16 {
+        let Ok(target) = fs::read_link(&path) else {
+            break;
+        };
+        path = path.parent().unwrap_or(Path::new("")).join(target);
+    }
+    path
+}
+
 /// Writes `settings` to `path`, merging them into whatever the file already holds so unknown keys
 /// (and the existing `$schema` value) survive. Comments are not preserved.
 ///
@@ -196,18 +211,25 @@ pub fn save_settings_to(path: &Path, settings: &Settings) -> Result<(), String> 
     let json = serde_json::to_string_pretty(&Value::Object(merged))
         .map_err(|e| format!("Failed to save settings: {e}"))?;
 
-    let dir = path
+    let target = follow_links(path);
+    let dir = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(dir).map_err(|e| fail("could not create the settings directory", e))?;
 
-    // Write beside the target, then rename, so a crash can't leave a half-written file.
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".tmp-{}", std::process::id()));
+    // Write beside the target, then rename, so a crash can't leave a half-written file. Each save
+    // has its own temporary file, so two at once can't trip over each other.
+    static SAVES: AtomicU64 = AtomicU64::new(0);
+    let mut tmp = target.as_os_str().to_owned();
+    tmp.push(format!(
+        ".tmp-{}-{}",
+        std::process::id(),
+        SAVES.fetch_add(1, Ordering::Relaxed)
+    ));
     let tmp = PathBuf::from(tmp);
     fs::write(&tmp, json).map_err(|e| fail("could not write the settings file", e))?;
-    fs::rename(&tmp, path).map_err(|e| {
+    fs::rename(&tmp, &target).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         fail("could not replace the settings file", e)
     })
@@ -386,5 +408,36 @@ mod tests {
         let err =
             save_settings_to(&blocker.join("castoff.jsonc"), &Settings::default()).unwrap_err();
         assert!(err.starts_with("Failed to save settings"), "{err}");
+    }
+
+    #[test]
+    fn saving_through_a_symlink_updates_the_file_it_points_to() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir(dir.path().join("dotfiles")).unwrap();
+        let real = dir.path().join("dotfiles/castoff.jsonc");
+        let link = dir.path().join("castoff.jsonc");
+        // Relative, and to a file that isn't there yet.
+        std::os::unix::fs::symlink("dotfiles/castoff.jsonc", &link).unwrap();
+        for theme in ["Nord", "Dracula"] {
+            let settings = Settings {
+                theme: theme.into(),
+                ..Settings::default()
+            };
+            save_settings_to(&link, &settings).unwrap();
+            assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+            assert_eq!(load_settings_from(&real), settings);
+        }
+    }
+
+    #[test]
+    fn saves_at_the_same_time_all_succeed() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("castoff.jsonc");
+        std::thread::scope(|s| {
+            for _ in 0..16 {
+                s.spawn(|| save_settings_to(&path, &Settings::default()).unwrap());
+            }
+        });
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

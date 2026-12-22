@@ -90,7 +90,7 @@ impl Backend for LiveBackend {
     }
 
     fn scan_drive(&self, drive: &Drive) -> Result<Vec<Episode>, String> {
-        Ok(scan_drive_episodes(&drive.mount_point))
+        scan_drive_episodes(&drive.mount_point)
     }
 
     fn sync(

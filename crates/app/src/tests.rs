@@ -134,6 +134,37 @@ fn startup_loads_the_library_finds_drives_and_picks_the_favourite() {
 }
 
 #[test]
+fn favourites_go_by_name_in_the_order_given() {
+    let b = Arc::new(DemoBackend::instant().with_settings(Settings {
+        favorite_drives: vec!["SANDISK CLIP".into(), "demo-echo".into()],
+        ..Settings::default()
+    }));
+    let mut rt = runtime(b.clone(), true);
+    let order: Vec<&str> = rt.state.drives.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(order, ["SANDISK CLIP", "ECHO MINI", "WALKMAN"]);
+    assert_eq!(rt.state.current_drive.as_ref().unwrap().id, "demo-clip");
+    // One saved by id, as older versions did, can be taken off again.
+    logic::toggle_favorite(&mut rt.state, "demo-echo");
+    assert_eq!(b.saved_settings().favorite_drives, ["SANDISK CLIP"]);
+}
+
+#[test]
+fn the_newest_settings_win_whichever_save_runs_last() {
+    let b = demo();
+    let saver = crate::state::SettingsSaver::default();
+    let theme = |t: &str| Settings {
+        theme: t.into(),
+        ..Settings::default()
+    };
+    // Two saves asked for before either has run.
+    saver.set(theme("Nord"));
+    saver.set(theme("Dracula"));
+    saver.save(&*b).unwrap();
+    saver.save(&*b).unwrap();
+    assert_eq!(b.saved_settings().theme, "Dracula");
+}
+
+#[test]
 fn without_a_favourite_the_first_drive_is_chosen() {
     let (rt, _) = started();
     assert_eq!(rt.state.current_drive.as_ref().unwrap().name, "WALKMAN");
@@ -466,10 +497,10 @@ fn the_drive_menu_scans_favourites_and_switches_drives() {
     key(&mut rt, Key::Down);
     assert_eq!(rt.state.drive_menu_index, 1);
     click(&mut rt, "drive-item-1/fav");
-    assert!(rt.state.is_favorite("demo-echo"));
+    assert!(rt.state.is_favorite(&rt.state.drives[1]));
     assert_eq!(
         b.saved_settings().favorite_drives,
-        vec!["demo-echo".to_string()],
+        vec!["ECHO MINI".to_string()],
         "saved through the backend"
     );
     assert_eq!(
@@ -689,6 +720,8 @@ fn sync_waits_for_the_drive_list() {
     );
 }
 
+/// With a sync of 40 steps. One a test acts during needs long steps: on a busy machine a short
+/// sync is over before the test gets to it.
 fn threaded(step_ms: u64) -> (Runtime<State>, Arc<DemoBackend>) {
     let b = Arc::new(DemoBackend::new(Timing {
         latency: Duration::ZERO,
@@ -745,7 +778,7 @@ fn sync_shows_progress_then_copies_and_rescans() {
 
 #[test]
 fn escape_does_not_cancel_a_sync_but_command_period_does() {
-    let (mut rt, b) = threaded(40);
+    let (mut rt, b) = threaded(200);
     cmd(&mut rt, 'a');
     cmd_key(&mut rt, Key::Enter);
     assert!(rt.state.syncing());
@@ -774,7 +807,7 @@ fn escape_does_not_cancel_a_sync_but_command_period_does() {
 
 #[test]
 fn quitting_mid_sync_asks_first() {
-    let (mut rt, b) = threaded(40);
+    let (mut rt, b) = threaded(200);
     cmd(&mut rt, 'a');
     cmd_key(&mut rt, Key::Enter);
     until(&mut rt, "progress", |s| s.progress.bytes_transferred > 0);
@@ -1099,7 +1132,7 @@ fn error_toasts_stay_until_dismissed() {
 
 #[test]
 fn a_sync_that_ends_under_the_quit_question_quits_as_asked() {
-    let (mut rt, _) = threaded(10);
+    let (mut rt, _) = threaded(60);
     space(&mut rt);
     cmd_key(&mut rt, Key::Enter);
     assert!(rt.state.syncing());
@@ -1435,7 +1468,7 @@ fn an_unreadable_drive_says_so_and_sync_says_why_it_waits() {
 
 #[test]
 fn command_q_again_answers_stop_and_quit() {
-    let (mut rt, _) = threaded(40);
+    let (mut rt, _) = threaded(200);
     cmd(&mut rt, 'a');
     cmd_key(&mut rt, Key::Enter);
     until(&mut rt, "progress", |s| s.progress.bytes_transferred > 0);

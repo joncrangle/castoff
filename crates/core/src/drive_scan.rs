@@ -4,14 +4,15 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{Days, Local, NaiveDate, TimeZone};
 
 use crate::api::Episode;
-use crate::fsutil::{is_audio_file, is_system_hidden_file};
-use crate::matching::{DriveIndex, IndexEntry, build_expected_drive_path};
+use crate::format::{UNKNOWN_DATE, nfc};
+use crate::fsutil::{is_media_file, is_system_hidden_file};
 
 /// The folder on the drive that holds the shows.
 pub const PODCASTS_DIR: &str = "Podcasts";
@@ -25,11 +26,10 @@ const MAX_DEPTH: usize = 32;
 pub struct ParsedFile {
     /// The first path component (the show folder), or "Unknown Show" for a file in the root.
     pub show_name: String,
-    /// The file name without extension and without the leading "YYYY-MM-DD - " when it has one.
+    /// The file name without its extension and its leading "YYYY-MM-DD - " (or the "Unknown - "
+    /// a sync writes when there is no date).
     pub title: String,
     pub date: Option<NaiveDate>,
-    /// The file name without its extension, date prefix included.
-    pub raw_title: String,
 }
 
 /// A date prefix like "2024-01-15 - ". Months 1-12 and days 1-31 are accepted; a day past the end
@@ -61,9 +61,10 @@ fn parse_date_prefix(raw_title: &str) -> Option<(NaiveDate, &str)> {
     Some((date, rest))
 }
 
-/// Parses a path relative to the `Podcasts` folder (`Show_Name/2024-01-15 - Title.mp3`).
+/// Parses a path relative to the `Podcasts` folder (`Show_Name/2024-01-15 - Title.mp3`). Names
+/// come out composed (NFC), however the drive stores them, so search finds them as typed.
 pub fn parse_podcast_file(relative_path: &str) -> Option<ParsedFile> {
-    let normalized = relative_path.replace('\\', "/");
+    let normalized = nfc(&relative_path.replace('\\', "/"));
     let parts: Vec<&str> = normalized.split('/').collect();
     let filename = *parts.last()?;
     if filename.is_empty() {
@@ -80,64 +81,107 @@ pub fn parse_podcast_file(relative_path: &str) -> Option<ParsedFile> {
 
     let (title, date) = match parse_date_prefix(raw_title) {
         Some((date, title)) => (title.to_string(), Some(date)),
-        None => (raw_title.to_string(), None),
+        None => {
+            let title = raw_title
+                .strip_prefix(UNKNOWN_DATE)
+                .and_then(|rest| rest.strip_prefix(" - "))
+                .filter(|title| !title.is_empty());
+            (title.unwrap_or(raw_title).to_string(), None)
+        }
     };
     Some(ParsedFile {
         show_name,
         title,
         date,
-        raw_title: raw_title.to_string(),
     })
 }
 
-/// Every file below `dir` as a `/`-separated path relative to it, in name order. Unreadable
-/// directories are skipped.
-fn list_files_recursive(dir: &Path, relative: &str, depth: usize, out: &mut Vec<String>) {
-    let Ok(read) = fs::read_dir(dir) else { return };
-    let mut names: Vec<String> = read
-        .filter_map(Result::ok)
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
+/// The date at the start of a drive file's name, when it has one.
+pub(crate) fn date_in_file_name(path: &Path) -> Option<NaiveDate> {
+    parse_date_prefix(path.file_stem()?.to_str()?).map(|(date, _)| date)
+}
+
+/// Why a drive that should be mounted at `root` can't be used.
+pub(crate) fn not_available(root: &Path) -> String {
+    format!(
+        "{} is not available. Is the drive still connected?",
+        root.display()
+    )
+}
+
+fn could_not_read(path: &Path, e: &io::Error) -> String {
+    format!("Could not read {}: {e}", path.display())
+}
+
+/// Every file below `dir` as a `/`-separated path relative to it, in name order. A folder inside
+/// that is locked or has just gone is skipped; any other failure means the list can't be trusted.
+fn list_files_recursive(
+    dir: &Path,
+    relative: &str,
+    depth: usize,
+    out: &mut Vec<String>,
+) -> Result<(), String> {
+    let read = match fs::read_dir(dir) {
+        Ok(read) => read,
+        Err(e)
+            if depth > 0
+                && matches!(e.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) =>
+        {
+            return Ok(());
+        }
+        Err(e) => return Err(could_not_read(dir, &e)),
+    };
+    let mut names: Vec<String> = Vec::new();
+    for entry in read {
+        let entry = entry.map_err(|e| could_not_read(dir, &e))?;
+        names.extend(entry.file_name().into_string().ok());
+    }
     names.sort();
     for name in names {
         let full = dir.join(&name);
         let rel = if relative.is_empty() {
-            name.clone()
+            name
         } else {
             format!("{relative}/{name}")
         };
         if full.is_dir() {
             if depth < MAX_DEPTH {
-                list_files_recursive(&full, &rel, depth + 1, out);
+                list_files_recursive(&full, &rel, depth + 1, out)?;
             }
         } else {
             out.push(rel);
         }
     }
+    Ok(())
 }
 
-/// An audio file under `Podcasts/`, with everything the drive scan and the index need from it.
-#[derive(Clone, Debug)]
-pub struct DriveFile {
-    pub parsed: ParsedFile,
-    pub path: PathBuf,
-    pub size: u64,
-    pub modified: Option<SystemTime>,
+/// A media file under `Podcasts/`.
+struct DriveFile {
+    parsed: ParsedFile,
+    path: PathBuf,
+    size: u64,
+    modified: Option<SystemTime>,
 }
 
-fn collect_drive_files(drive_root: &Path) -> Vec<DriveFile> {
+fn collect_drive_files(drive_root: &Path) -> Result<Vec<DriveFile>, String> {
     let podcasts_dir = drive_root.join(PODCASTS_DIR);
-    if !podcasts_dir.exists() {
-        return Vec::new();
-    }
     let mut files = Vec::new();
-    list_files_recursive(&podcasts_dir, "", 0, &mut files);
+    match fs::metadata(&podcasts_dir) {
+        Ok(m) if m.is_dir() => list_files_recursive(&podcasts_dir, "", 0, &mut files)?,
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(could_not_read(&podcasts_dir, &e)),
+    }
+    // A drive unplugged before or during the listing looks empty, or cut short.
+    if !drive_root.is_dir() {
+        return Err(not_available(drive_root));
+    }
 
-    files
+    Ok(files
         .into_iter()
         .filter_map(|rel| {
             let filename = rel.rsplit('/').next().unwrap_or(&rel);
-            if is_system_hidden_file(filename) || !is_audio_file(filename) {
+            if is_system_hidden_file(filename) || !is_media_file(filename) {
                 return None;
             }
             let parsed = parse_podcast_file(&rel)?;
@@ -150,31 +194,7 @@ fn collect_drive_files(drive_root: &Path) -> Vec<DriveFile> {
                 path,
             })
         })
-        .collect()
-}
-
-/// Whether the drive has a `Podcasts` folder at its root.
-pub fn has_podcasts_folder(drive_root: &Path) -> bool {
-    drive_root.join(PODCASTS_DIR).exists()
-}
-
-/// The drive's index for matching: expected `Show/Title.mp3` key to file. Empty when there is no
-/// `Podcasts` folder.
-pub fn build_drive_index(drive_root: &Path) -> DriveIndex {
-    collect_drive_files(drive_root)
-        .into_iter()
-        .map(|f| {
-            let key = build_expected_drive_path(&f.parsed.show_name, &f.parsed.title);
-            (
-                key,
-                IndexEntry {
-                    path: f.path,
-                    size: Some(f.size),
-                    duration: None,
-                },
-            )
-        })
-        .collect()
+        .collect())
 }
 
 /// Local noon on `date` as Unix seconds. Noon (not midnight) so the local date is the same date
@@ -200,11 +220,14 @@ fn unix_secs(time: SystemTime) -> i64 {
 ///
 /// `published` is the date in the file name, else the file's modification time, else now.
 /// `id` is the file path, which is unique where `Show-Title` is not.
-pub fn scan_drive_episodes(drive_root: &Path) -> Vec<Episode> {
+///
+/// A drive with no `Podcasts` folder is empty; one that can't be read is an error, never an
+/// empty list.
+pub fn scan_drive_episodes(drive_root: &Path) -> Result<Vec<Episode>, String> {
     let mut shows: Vec<String> = Vec::new();
     let mut by_show: HashMap<String, Vec<Episode>> = HashMap::new();
 
-    for file in collect_drive_files(drive_root) {
+    for file in collect_drive_files(drive_root)? {
         let show_dir = file.parsed.show_name.clone();
         let published = file
             .parsed
@@ -230,10 +253,10 @@ pub fn scan_drive_episodes(drive_root: &Path) -> Vec<Episode> {
         by_show.entry(show_dir).or_default().push(episode);
     }
 
-    shows
+    Ok(shows
         .into_iter()
         .flat_map(|show| by_show.remove(&show).unwrap_or_default())
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
@@ -265,7 +288,6 @@ mod tests {
         let p = parse_podcast_file("Tech_Talk/2024-01-15 - Episode_1.mp3").unwrap();
         assert_eq!(p.show_name, "Tech_Talk");
         assert_eq!(p.title, "Episode_1");
-        assert_eq!(p.raw_title, "2024-01-15 - Episode_1");
         assert_eq!(p.date, NaiveDate::from_ymd_opt(2024, 1, 15));
     }
 
@@ -286,6 +308,23 @@ mod tests {
             assert_eq!(p.date, None, "{name}");
             assert_eq!(p.title, &name[..name.len() - 4], "{name}");
         }
+    }
+
+    #[test]
+    fn a_synced_file_without_a_date_keeps_its_title() {
+        let p = parse_podcast_file("Show/Unknown - Ep_1.mp3").unwrap();
+        assert_eq!((p.title.as_str(), p.date), ("Ep_1", None));
+        let p = parse_podcast_file("Show/Unknown - .mp3").unwrap();
+        assert_eq!(p.title, "Unknown - ");
+    }
+
+    #[test]
+    fn names_come_out_composed() {
+        let p = parse_podcast_file("Cafe\u{301}/2024-01-15 - Ole\u{301}.mp3").unwrap();
+        assert_eq!(
+            (p.show_name.as_str(), p.title.as_str()),
+            ("Caf\u{e9}", "Ol\u{e9}")
+        );
     }
 
     #[test]
@@ -319,7 +358,7 @@ mod tests {
     #[test]
     fn scan_detects_episodes_dates_and_filters_other_files() {
         let usb = drive_fixture();
-        let episodes = scan_drive_episodes(usb.path());
+        let episodes = scan_drive_episodes(usb.path()).unwrap();
         assert_eq!(episodes.len(), 3);
         assert!(
             episodes
@@ -366,7 +405,7 @@ mod tests {
         let show = usb.path().join("Podcasts/Show");
         write(&show.join("2024-01-01 - Same.mp3"), 1);
         write(&show.join("2024-02-01 - Same.mp3"), 1);
-        let episodes = scan_drive_episodes(usb.path());
+        let episodes = scan_drive_episodes(usb.path()).unwrap();
         assert_eq!(episodes.len(), 2);
         assert_ne!(episodes[0].id, episodes[1].id);
     }
@@ -380,6 +419,7 @@ mod tests {
         write(&root.join("A_Show/2024-01-02 - a2.mp3"), 1);
         write(&root.join("2024-01-01 - loose.mp3"), 1);
         let shows: Vec<(String, String)> = scan_drive_episodes(usb.path())
+            .unwrap()
             .into_iter()
             .map(|e| (e.show_name, e.title))
             .collect();
@@ -396,56 +436,53 @@ mod tests {
     }
 
     #[test]
-    fn scan_finds_nested_files_and_all_audio_types() {
+    fn scan_finds_nested_files_and_all_media_types() {
         let usb = TempDir::new().unwrap();
         let root = usb.path().join("Podcasts/Show");
         for name in [
-            "a.mp3", "b.M4A", "c.wav", "d.aac", "e.ogg", "f.flac", "g.txt", "._h.mp3",
+            "a.mp3", "b.M4A", "c.wav", "d.aac", "e.ogg", "f.flac", "g.txt", "._h.mp3", "j.mp4",
         ] {
             write(&root.join(name), 1);
         }
         write(&root.join("Season_1/i.mp3"), 1);
         let mut titles: Vec<String> = scan_drive_episodes(usb.path())
+            .unwrap()
             .into_iter()
             .map(|e| e.title)
             .collect();
         titles.sort();
-        assert_eq!(titles, ["a", "b", "c", "d", "e", "f", "i"]);
+        assert_eq!(titles, ["a", "b", "c", "d", "e", "f", "i", "j"]);
     }
 
     #[test]
     fn scan_without_podcasts_folder_is_empty() {
         let usb = TempDir::new().unwrap();
-        assert!(scan_drive_episodes(usb.path()).is_empty());
-        assert!(build_drive_index(usb.path()).is_empty());
-        assert!(!has_podcasts_folder(usb.path()));
+        assert!(scan_drive_episodes(usb.path()).unwrap().is_empty());
         fs::create_dir(usb.path().join("Podcasts")).unwrap();
-        assert!(has_podcasts_folder(usb.path()));
-        assert!(scan_drive_episodes(usb.path()).is_empty());
+        assert!(scan_drive_episodes(usb.path()).unwrap().is_empty());
     }
 
     #[test]
-    fn index_uses_expected_drive_keys() {
+    fn a_drive_that_cannot_be_read_is_an_error_not_an_empty_list() {
+        use std::os::unix::fs::PermissionsExt;
+        let lock = |p: &Path, mode| {
+            fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+        };
         let usb = drive_fixture();
-        let index = build_drive_index(usb.path());
-        assert_eq!(index.len(), 3);
-        assert!(index.contains_key("Tech_Talk/Episode_1.mp3"));
-        assert!(index.contains_key("Tech_Talk/Episode_2.mp3"));
-        assert!(index.contains_key("Tech_Talk/InvalidDate_-_Episode_3.mp3"));
+        let podcasts = usb.path().join("Podcasts");
+        lock(&podcasts, 0o000);
+        let result = scan_drive_episodes(usb.path());
+        lock(&podcasts, 0o755);
+        assert!(result.unwrap_err().contains("Could not read"));
 
-        let entry = &index["Tech_Talk/Episode_2.mp3"];
-        assert_eq!(entry.size, Some(200));
-        assert_eq!(
-            entry.path,
-            usb.path()
-                .join("Podcasts/Tech_Talk/2024-01-22 - Episode_2.mp3")
-        );
-    }
+        // One locked show doesn't hide the rest.
+        write(&podcasts.join("Locked/2024-01-01 - x.mp3"), 1);
+        lock(&podcasts.join("Locked"), 0o000);
+        let result = scan_drive_episodes(usb.path());
+        lock(&podcasts.join("Locked"), 0o755);
+        assert_eq!(result.unwrap().len(), 3);
 
-    #[test]
-    fn index_keys_ignore_the_extension() {
-        let usb = TempDir::new().unwrap();
-        write(&usb.path().join("Podcasts/Show/2024-01-01 - Ep.m4a"), 1);
-        assert!(build_drive_index(usb.path()).contains_key("Show/Ep.mp3"));
+        let err = scan_drive_episodes(&usb.path().join("unplugged")).unwrap_err();
+        assert!(err.contains("not available"), "{err}");
     }
 }

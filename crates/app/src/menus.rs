@@ -49,10 +49,7 @@ fn states(s: &State) -> Vec<bool> {
             .any(|&i| !s.mac[i].on_drive && !s.mac[i].selected);
     let drive_selected = s.drive_eps.iter().any(|e| e.selected);
     let can_sync = s.can_change_drive() && s.to_copy().next().is_some() && s.shortfall().is_none();
-    let favourite = s
-        .current_drive
-        .as_ref()
-        .is_some_and(|d| s.is_favorite(&d.id));
+    let favourite = s.current_drive.as_ref().is_some_and(|d| s.is_favorite(d));
     vec![
         normal,                                                       // Find…
         normal && s.list(s.focused).iter().any(|e| e.selected),       // Deselect All

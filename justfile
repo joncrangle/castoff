@@ -39,7 +39,7 @@ alias c := check
 
 # Lint code
 lint:
-    cargo clippy --workspace --all-targets
+    cargo clippy --workspace --all-targets -- -D warnings
 alias l := lint
 
 # Format code
@@ -47,8 +47,12 @@ fmt:
     cargo fmt --all
 alias f := fmt
 
-# Run check, lint and tests
-full-check: check lint test
+# Check formatting without changing anything
+fmt-check:
+    cargo fmt --all -- --check
+
+# Run the checks CI does: formatting, lint and tests
+full-check: fmt-check check lint test
 alias fc := full-check
 
 # List the headless scenes

@@ -69,8 +69,9 @@ pub fn plist_number(dict: &Dictionary, key: &str) -> Option<f64> {
 // ---- classification ----------------------------------------------------------------------------
 
 /// Why a volume is not offered as a drive, or `None` when it should be: internal system volumes,
-/// Time Machine backups, and internal disks that aren't USB/Thunderbolt enclosures. (A volume that
-/// doesn't say whether it's internal is let through.)
+/// Time Machine backups, read-only disk images, and internal disks that aren't USB/Thunderbolt
+/// enclosures. (A volume that doesn't say whether it's internal is let through, and so is a
+/// read-only card or disk: it's the user's drive, if one they need to unlock.)
 pub fn exclusion_reason(info: &Dictionary) -> Option<String> {
     let volume_name = plist_string(info, "VolumeName").unwrap_or("");
     let mount_point = plist_string(info, "MountPoint").unwrap_or("");
@@ -87,14 +88,21 @@ pub fn exclusion_reason(info: &Dictionary) -> Option<String> {
         return Some("Time Machine volume".to_string());
     }
 
+    let bus = plist_string(info, "BusProtocol").unwrap_or("");
+    if bus == "Disk Image" && plist_bool(info, "WritableVolume") == Some(false) {
+        return Some("Read-only disk image".to_string());
+    }
+
     let internal = plist_bool(info, "Internal");
     let removable = plist_bool(info, "Removable");
     let ejectable = plist_bool(info, "Ejectable");
-    if internal == Some(true) && removable != Some(true) && ejectable != Some(true) {
-        let bus = plist_string(info, "BusProtocol").unwrap_or("");
-        if bus != "USB" && bus != "Thunderbolt" {
-            return Some(format!("Internal drive with non-removable protocol: {bus}"));
-        }
+    if internal == Some(true)
+        && removable != Some(true)
+        && ejectable != Some(true)
+        && bus != "USB"
+        && bus != "Thunderbolt"
+    {
+        return Some(format!("Internal drive with non-removable protocol: {bus}"));
     }
     None
 }
@@ -144,49 +152,6 @@ pub fn drive_from_info(info: &Dictionary) -> Result<Drive, String> {
         mount_point: PathBuf::from(mount_point),
         total_space: total_space as u64,
         free_space: free_space_from_info(info),
-    })
-}
-
-// ---- `diskutil activity` lines -----------------------------------------------------------------
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ActivityKind {
-    Appeared,
-    Disappeared,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ActivityEvent {
-    pub kind: ActivityKind,
-    pub bsd_name: String,
-}
-
-/// Parses a line of `diskutil activity` such as `***DiskAppeared ('disk4s1', 'USB', 'MS-DOS')`.
-/// (The UI polls rather than streaming this; the parser is kept for a future event-driven watch.)
-pub fn parse_activity_line(line: &str) -> Option<ActivityEvent> {
-    let rest = line.trim_start().strip_prefix("***")?;
-    let name_end = rest
-        .find(|c: char| !c.is_ascii_alphabetic())
-        .unwrap_or(rest.len());
-    let (action, rest) = rest.split_at(name_end);
-    let kind = match action {
-        "DiskAppeared" | "VolumeMount" | "DiskDescriptionChanged" => ActivityKind::Appeared,
-        "DiskDisappeared" | "VolumeUnmount" => ActivityKind::Disappeared,
-        _ => return None,
-    };
-    let after_ws = rest.trim_start();
-    if after_ws.len() == rest.len() {
-        return None; // the action must be followed by whitespace
-    }
-    let after_paren = after_ws.strip_prefix("('")?;
-    let end = after_paren.find('\'')?;
-    let bsd_name = &after_paren[..end];
-    if bsd_name.is_empty() || !after_paren[end + 1..].starts_with(',') {
-        return None;
-    }
-    Some(ActivityEvent {
-        kind,
-        bsd_name: bsd_name.to_string(),
     })
 }
 
@@ -380,14 +345,6 @@ impl DriveScanner {
         }
         found.sort_by_key(|(index, _)| *index);
         Ok(found.into_iter().map(|(_, d)| d).collect())
-    }
-
-    /// The drive mounted at `mount_point`, if it qualifies. Not cached.
-    pub fn drive_at(&self, mount_point: &Path) -> Option<Drive> {
-        self.source
-            .info(mount_point)
-            .ok()
-            .and_then(|info| drive_from_info(&info).ok())
     }
 }
 
@@ -689,6 +646,17 @@ mod tests {
     }
 
     #[test]
+    fn excludes_read_only_disk_images_but_not_locked_cards() {
+        let mut info = usb_info("Installer", "/Volumes/Installer");
+        info.insert("WritableVolume".into(), b(false));
+        assert!(drive_from_info(&info).is_ok(), "a locked card");
+        info.insert("BusProtocol".into(), s("Disk Image"));
+        assert_eq!(drive_from_info(&info).unwrap_err(), "Read-only disk image");
+        info.insert("WritableVolume".into(), b(true));
+        assert!(drive_from_info(&info).is_ok());
+    }
+
+    #[test]
     fn excludes_zero_total_space() {
         let mut info = usb_info("X", "/Volumes/X");
         info.insert("TotalSize".into(), n(0));
@@ -723,57 +691,6 @@ mod tests {
         assert_eq!(drive_from_info(&info).unwrap().free_space, None);
         info.remove("APFSContainerTotalSpace");
         assert_eq!(drive_from_info(&info).unwrap().free_space, None);
-    }
-
-    // ---- diskutil activity ------------------------------------------------------------------
-
-    fn activity(line: &str) -> Option<(ActivityKind, String)> {
-        parse_activity_line(line).map(|e| (e.kind, e.bsd_name))
-    }
-
-    #[test]
-    fn activity_lines() {
-        let tail = "('disk4s1', 'USB_DRIVE', 'MS-DOS FAT32')";
-        let appeared = Some((ActivityKind::Appeared, "disk4s1".to_string()));
-        let disappeared = Some((ActivityKind::Disappeared, "disk4s1".to_string()));
-        assert_eq!(
-            activity(&format!("***DiskAppeared          {tail}")),
-            appeared
-        );
-        assert_eq!(
-            activity(&format!("***DiskDescriptionChanged {tail}")),
-            appeared
-        );
-        assert_eq!(
-            activity(&format!("***VolumeMount           {tail}")),
-            appeared
-        );
-        assert_eq!(
-            activity(&format!("***DiskDisappeared       {tail}")),
-            disappeared
-        );
-        assert_eq!(
-            activity(&format!("***VolumeUnmount         {tail}")),
-            disappeared
-        );
-        assert_eq!(activity(&format!("***DiskAttributeChanged  {tail}")), None);
-    }
-
-    #[test]
-    fn activity_line_with_leading_spaces_and_empty_fields() {
-        assert_eq!(
-            activity("  ***DiskAppeared ('disk2', '', '')"),
-            Some((ActivityKind::Appeared, "disk2".to_string()))
-        );
-    }
-
-    #[test]
-    fn activity_line_rejects_malformed_input() {
-        assert_eq!(activity(""), None);
-        assert_eq!(activity("DiskAppeared ('disk2', '')"), None);
-        assert_eq!(activity("***DiskAppeared('disk2', '')"), None);
-        assert_eq!(activity("***DiskAppeared ('', 'x')"), None);
-        assert_eq!(activity("***DiskAppeared ('disk2' 'x')"), None);
     }
 
     // ---- scanning /Volumes ------------------------------------------------------------------
@@ -988,17 +905,6 @@ mod tests {
             started.elapsed()
         );
         assert_eq!(names, ["Fine"]);
-    }
-
-    #[test]
-    fn drive_at_answers_for_one_mount_point() {
-        let source = FakeSource::new(vec![("USB", Ok(usb_info("USB", "/Volumes/USB")))]);
-        let scanner = DriveScanner::new(PathBuf::from("/nonexistent"), source, no_free_space());
-        assert_eq!(
-            scanner.drive_at(Path::new("/Volumes/USB")).unwrap().name,
-            "USB"
-        );
-        assert!(scanner.drive_at(Path::new("/Volumes/Other")).is_none());
     }
 
     #[test]

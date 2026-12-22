@@ -10,6 +10,31 @@ use rune::{TextEdit, Waker};
 
 use crate::theme::DEFAULT_THEME;
 
+/// Saves settings in the background. Each save writes the newest settings, one at a time, so two
+/// in quick succession can't leave the older ones in the file.
+#[derive(Clone, Default)]
+pub struct SettingsSaver {
+    newest: Arc<Mutex<Settings>>,
+    writing: Arc<Mutex<()>>,
+}
+
+impl SettingsSaver {
+    /// Sets what the next `save` writes.
+    pub fn set(&self, settings: Settings) {
+        *self.newest.lock().unwrap_or_else(|e| e.into_inner()) = settings;
+    }
+
+    pub fn save(&self, backend: &dyn Backend) -> Result<(), String> {
+        let _one_at_a_time = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let newest = self
+            .newest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        backend.save_settings(&newest)
+    }
+}
+
 /// What is open over the main window. A sync is not a view: it runs in the action bar while
 /// the lists stay usable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,7 +265,9 @@ pub struct State {
     pub theme: String,
     /// The theme in the settings file; Escape in the picker returns to it.
     pub saved_theme: String,
+    /// Favourite drives' names (or ids, from older versions), highest priority first.
     pub favorites: Vec<String>,
+    pub saver: SettingsSaver,
     /// `DEBUG=true` or `--debug`: header shows the last key and window size.
     pub debug_enabled: bool,
 
@@ -363,6 +390,7 @@ impl State {
             theme: DEFAULT_THEME.into(),
             saved_theme: DEFAULT_THEME.into(),
             favorites: Vec::new(),
+            saver: SettingsSaver::default(),
             debug_enabled: false,
             search: TextEdit::default(),
             last_filter: (String::new(), false),
@@ -557,8 +585,15 @@ impl State {
         (need > free).then(|| need - free)
     }
 
-    pub fn is_favorite(&self, drive_id: &str) -> bool {
-        self.favorites.iter().any(|f| f == drive_id)
+    /// Where `drive` comes among the favourites, 0 first; `None` when it isn't one.
+    pub fn favorite_rank(&self, drive: &Drive) -> Option<usize> {
+        self.favorites
+            .iter()
+            .position(|f| *f == drive.name || *f == drive.id)
+    }
+
+    pub fn is_favorite(&self, drive: &Drive) -> bool {
+        self.favorite_rank(drive).is_some()
     }
 
     pub fn list(&self, pane: Pane) -> &[Episode] {
