@@ -3,9 +3,8 @@
 //! The rounding (JavaScript's `toFixed`) and the sanitising rules are fixed: file names already on
 //! people's drives were written with them, and a sync matches episodes by those names.
 
-use chrono::{Datelike, Local, TimeZone};
-
-use crate::api::Drive;
+use chrono::{Local, NaiveDate, TimeZone};
+use icu_normalizer::ComposingNormalizerBorrowed;
 
 const BYTES_UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
 
@@ -64,64 +63,26 @@ pub fn format_speed(bytes_per_sec: f64) -> String {
     format!("{} MB/s", to_fixed1(speed / 1024.0 / 1024.0))
 }
 
-/// Publication date from Unix seconds, in local time, as "YYYY-MM-DD". Zero (the "no date"
-/// sentinel) and unrepresentable timestamps give "Unknown".
-pub fn format_date(unix_secs: i64) -> String {
+/// What a file name says in place of the date when there isn't one.
+pub(crate) const UNKNOWN_DATE: &str = "Unknown";
+
+/// The local date at `unix_secs`. `None` for zero (the "no date" sentinel) and unrepresentable
+/// timestamps.
+pub(crate) fn local_date(unix_secs: i64) -> Option<NaiveDate> {
     if unix_secs == 0 {
-        return "Unknown".to_string();
+        return None;
     }
-    match Local.timestamp_opt(unix_secs, 0).single() {
-        Some(dt) => format!("{}-{:02}-{:02}", dt.year(), dt.month(), dt.day()),
-        None => "Unknown".to_string(),
-    }
+    Some(Local.timestamp_opt(unix_secs, 0).single()?.date_naive())
+}
+
+/// Publication date from Unix seconds, in local time, as "YYYY-MM-DD", or "Unknown".
+pub fn format_date(unix_secs: i64) -> String {
+    local_date(unix_secs).map_or_else(|| UNKNOWN_DATE.to_string(), |d| d.to_string())
 }
 
 /// `format_date` for an optional timestamp (`None` is "unknown").
 pub fn format_date_opt(unix_secs: Option<i64>) -> String {
     format_date(unix_secs.unwrap_or(0))
-}
-
-/// "WALKMAN (15.2 GB free)" or "WALKMAN (unknown free space)".
-pub fn format_drive_info(drive: &Drive) -> String {
-    let free = match drive.free_space {
-        Some(bytes) => format!("{} free", format_bytes(bytes)),
-        None => "unknown free space".to_string(),
-    };
-    format!("{} ({free})", drive.name)
-}
-
-/// Truncates to `max_len` characters, ending in "..." when something was cut.
-pub fn truncate_string(s: &str, max_len: usize) -> String {
-    if max_len == 0 {
-        return String::new();
-    }
-    let len = s.chars().count();
-    if len <= max_len {
-        return s.to_string();
-    }
-    if max_len <= 3 {
-        return ".".repeat(max_len);
-    }
-    let kept: String = s.chars().take(max_len - 3).collect();
-    format!("{kept}...")
-}
-
-/// Progress fraction in 0..=1. Byte-based when `total_bytes` is known, else item-based.
-pub fn calculate_progress(current: usize, total: usize, bytes: u64, total_bytes: u64) -> f64 {
-    if total_bytes > 0 {
-        return (bytes as f64 / total_bytes as f64).clamp(0.0, 1.0);
-    }
-    if total > 0 {
-        return (current as f64 / total as f64).clamp(0.0, 1.0);
-    }
-    0.0
-}
-
-/// A text progress bar of `width` cells ("█" filled, "░" empty).
-pub fn progress_bar(fraction: f64, width: usize) -> String {
-    let p = fraction.clamp(0.0, 1.0);
-    let filled = ((p * width as f64).round() as usize).min(width);
-    format!("{}{}", "█".repeat(filled), "░".repeat(width - filled))
 }
 
 /// JavaScript's `\s` / `String.prototype.trim` whitespace set.
@@ -137,6 +98,13 @@ fn is_js_whitespace(c: char) -> bool {
                 | '\u{3000}'
                 | '\u{feff}'
     )
+}
+
+/// `s` in composed form (NFC): "é" as one character, where FAT and exFAT drives give two.
+pub(crate) fn nfc(s: &str) -> String {
+    ComposingNormalizerBorrowed::new_nfc()
+        .normalize(s)
+        .into_owned()
 }
 
 /// Longest name kept, counted in UTF-16 code units, as the names already on drives were.
@@ -193,7 +161,6 @@ pub fn sanitize_filename(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     // ---- formatBytes ------------------------------------------------------------------------
 
@@ -292,23 +259,6 @@ mod tests {
         assert_eq!(format_speed(-5.0), "0.0 MB/s");
     }
 
-    #[test]
-    fn progress_prefers_bytes_then_items() {
-        assert_eq!(calculate_progress(1, 4, 50, 100), 0.5);
-        assert_eq!(calculate_progress(1, 4, 0, 0), 0.25);
-        assert_eq!(calculate_progress(0, 0, 0, 0), 0.0);
-        assert_eq!(calculate_progress(0, 0, 500, 100), 1.0);
-    }
-
-    #[test]
-    fn progress_bar_cells() {
-        assert_eq!(progress_bar(0.0, 4), "░░░░");
-        assert_eq!(progress_bar(0.5, 4), "██░░");
-        assert_eq!(progress_bar(1.0, 4), "████");
-        assert_eq!(progress_bar(2.0, 4), "████");
-        assert_eq!(progress_bar(-1.0, 4), "░░░░");
-    }
-
     // ---- sanitizeFilename -------------------------------------------------------------------
 
     #[test]
@@ -381,43 +331,6 @@ mod tests {
         assert_eq!(
             sanitize_filename("Show: With Special/Characters?"),
             "Show-_With_Special-Characters-"
-        );
-    }
-
-    // ---- misc -------------------------------------------------------------------------------
-
-    #[test]
-    fn truncate_string_cases() {
-        assert_eq!(truncate_string("hello", 10), "hello");
-        assert_eq!(truncate_string("hello world", 8), "hello...");
-        assert_eq!(truncate_string("hello", 2), "..");
-        assert_eq!(truncate_string("hello", 0), "");
-    }
-
-    fn drive(free: Option<u64>) -> Drive {
-        Drive {
-            id: "1".into(),
-            name: "WALKMAN".into(),
-            bsd_name: "disk2s1".into(),
-            mount_point: PathBuf::from("/Volumes/WALKMAN"),
-            total_space: 32 << 30,
-            free_space: free,
-        }
-    }
-
-    #[test]
-    fn drive_info() {
-        assert_eq!(
-            format_drive_info(&drive(Some((15.2 * 1024.0 * 1024.0 * 1024.0) as u64))),
-            "WALKMAN (15.2 GB free)"
-        );
-        assert_eq!(
-            format_drive_info(&drive(Some(256 << 20))),
-            "WALKMAN (256.0 MB free)"
-        );
-        assert_eq!(
-            format_drive_info(&drive(None)),
-            "WALKMAN (unknown free space)"
         );
     }
 }

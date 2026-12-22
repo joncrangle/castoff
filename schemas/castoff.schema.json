@@ -34,7 +34,7 @@
 			"items": {
 				"type": "string"
 			},
-			"description": "Ordered list of favorite drive names (highest priority first)",
+			"description": "Names of favorite drives, highest priority first. Volume ids saved by older versions also work",
 			"default": []
 		}
 	}

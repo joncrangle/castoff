@@ -1,276 +1,248 @@
-//! Matching Mac episodes to files on the drive.
+//! Matching library episodes to files on the drive. The list's "On drive" badges, the sync plan
+//! and the delete warning all use the one rule here, so they can't disagree.
+//!
+//! A file is an episode's copy when the show, the title and the publication date agree. The date
+//! matters because shows reuse titles ("Morning Briefing"). A file or episode without a date
+//! matches on show and title alone.
 
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::collections::HashMap;
+
+use chrono::NaiveDate;
 
 use crate::api::Episode;
-use crate::format::sanitize_filename;
+use crate::drive_scan::date_in_file_name;
+use crate::format::{local_date, nfc, sanitize_filename};
 
-/// One file on the drive, keyed in a [`DriveIndex`] by its expected `Show/Title.mp3` path.
-/// `size` and `duration` are only consulted by the fallback matches.
-#[derive(Clone, Debug, PartialEq)]
-pub struct IndexEntry {
-    pub path: PathBuf,
-    pub size: Option<u64>,
-    pub duration: Option<f64>,
+/// The date in a file name is the local date where it was synced, so the same episode can be a
+/// day out after a move between time zones. A daily show's next episode is a day out too: the
+/// two are told apart by size, which for one episode differs only by its tag.
+const SAME_EPISODE_BYTES: u64 = 64 * 1024;
+
+/// What tells apart episodes with the same show and title.
+#[derive(Clone, Copy)]
+struct Edition {
+    date: Option<NaiveDate>,
+    size: u64,
 }
 
-/// The drive's files keyed by `build_expected_drive_path(show, title)`.
-pub type DriveIndex = HashMap<String, IndexEntry>;
-
-/// The parts of a Mac episode the matcher looks at.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MatchProbe<'a> {
-    pub title: &'a str,
-    pub file_size: Option<u64>,
-    pub duration: Option<f64>,
-}
-
-impl<'a> From<&'a Episode> for MatchProbe<'a> {
-    fn from(ep: &'a Episode) -> Self {
-        MatchProbe {
-            title: &ep.title,
-            file_size: Some(ep.file_size),
-            duration: Some(ep.duration_secs),
+impl Edition {
+    fn in_library(ep: &Episode) -> Self {
+        Edition {
+            date: ep.published.and_then(local_date),
+            size: ep.file_size,
         }
     }
-}
 
-/// The index key for an episode: `Sanitized_Show/Sanitized_Title.mp3`. The extension is always
-/// `.mp3` on both sides, so an `.m4a` on the drive matches its Mac episode too.
-pub fn build_expected_drive_path(show_name: &str, title: &str) -> String {
-    format!(
-        "{}/{}.mp3",
-        sanitize_filename(show_name),
-        sanitize_filename(title)
-    )
-}
-
-/// Whether the episode is already on the drive: by expected path first, then (same show only) by
-/// equal file size, then by duration within 2%. Zero and missing sizes/durations never match.
-pub fn match_episode(show_name: &str, episode: MatchProbe<'_>, index: &DriveIndex) -> bool {
-    if index.contains_key(&build_expected_drive_path(show_name, episode.title)) {
-        return true;
+    /// From the file name: a drive episode's `published` may only be the file's modification time.
+    fn on_drive(ep: &Episode) -> Self {
+        Edition {
+            date: date_in_file_name(&ep.file_path),
+            size: ep.file_size,
+        }
     }
 
-    let show_prefix = format!("{}/", sanitize_filename(show_name));
-    let ep_size = episode.file_size.filter(|&s| s != 0);
-    let ep_duration = episode.duration.filter(|&d| d != 0.0 && !d.is_nan());
-
-    for (key, info) in index {
-        if !key.starts_with(&show_prefix) {
-            continue;
-        }
-        if let (Some(a), Some(b)) = (ep_size, info.size.filter(|&s| s != 0))
-            && a == b
-        {
+    fn same_as(self, other: Edition) -> bool {
+        let (Some(a), Some(b)) = (self.date, other.date) else {
             return true;
-        }
-        if let (Some(a), Some(b)) = (
-            ep_duration,
-            info.duration.filter(|&d| d != 0.0 && !d.is_nan()),
-        ) {
-            let tolerance = a * 0.02;
-            if (a - b).abs() <= tolerance {
-                return true;
+        };
+        match a.signed_duration_since(b).num_days().abs() {
+            0 => true,
+            1 => {
+                self.size > 0
+                    && other.size > 0
+                    && self.size.abs_diff(other.size) <= SAME_EPISODE_BYTES
             }
+            _ => false,
         }
     }
-    false
 }
 
-fn episode_key(show_name: &str, title: &str) -> String {
-    format!(
-        "{}/{}",
-        sanitize_filename(show_name),
-        sanitize_filename(title)
-    )
+/// A name in the form both sides share: as it is written in a file name, in one Unicode form
+/// (FAT and exFAT hand names back decomposed), with `_` runs as one (the drive's names are shown
+/// with spaces, which loses how many there were).
+fn comparable(name: &str) -> String {
+    let mut out = nfc(&sanitize_filename(name));
+    let mut last = '\0';
+    out.retain(|c| {
+        let repeat = c == '_' && last == '_';
+        last = c;
+        !repeat
+    });
+    out
 }
 
-/// Sets `on_drive` on every Mac episode: true when a drive episode has the same sanitised
-/// `show/title`, false otherwise (existing values are overwritten).
-pub fn mark_on_drive(mac: &mut [Episode], drive: &[Episode]) {
-    let on_drive: HashSet<String> = drive
-        .iter()
-        .map(|e| episode_key(&e.show_name, &e.title))
-        .collect();
-    for episode in mac {
-        episode.on_drive = on_drive.contains(&episode_key(&episode.show_name, &episode.title));
+fn key(ep: &Episode) -> (String, String) {
+    (comparable(&ep.show_name), comparable(&ep.title))
+}
+
+#[derive(Default)]
+struct Index(HashMap<(String, String), Vec<Edition>>);
+
+impl Index {
+    fn new(episodes: &[Episode], edition: fn(&Episode) -> Edition) -> Self {
+        let mut index = Index::default();
+        for ep in episodes {
+            index.0.entry(key(ep)).or_default().push(edition(ep));
+        }
+        index
     }
+
+    fn has(&self, ep: &Episode, edition: Edition) -> bool {
+        self.0
+            .get(&key(ep))
+            .is_some_and(|all| all.iter().any(|e| e.same_as(edition)))
+    }
+}
+
+/// The episodes on a drive, for asking which library episodes are among them.
+#[derive(Default)]
+pub struct DriveIndex(Index);
+
+impl DriveIndex {
+    pub fn new(drive: &[Episode]) -> Self {
+        DriveIndex(Index::new(drive, Edition::on_drive))
+    }
+
+    /// Whether this library episode is on the drive.
+    pub fn has(&self, ep: &Episode) -> bool {
+        self.0.has(ep, Edition::in_library(ep))
+    }
+}
+
+/// Sets `on_drive` on every library episode (existing values are overwritten).
+pub fn mark_on_drive(mac: &mut [Episode], drive: &[Episode]) {
+    let index = DriveIndex::new(drive);
+    for episode in mac {
+        episode.on_drive = index.has(episode);
+    }
+}
+
+/// How many of these drive episodes have no copy in the library.
+pub fn count_only_on_drive(drive: &[Episode], mac: &[Episode]) -> usize {
+    let library = Index::new(mac, Edition::in_library);
+    drive
+        .iter()
+        .filter(|ep| !library.has(ep, Edition::on_drive(ep)))
+        .count()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{Local, TimeZone};
+    use std::path::PathBuf;
 
-    fn entry(path: &str, size: Option<u64>, duration: Option<f64>) -> IndexEntry {
-        IndexEntry {
-            path: PathBuf::from(path),
-            size,
-            duration,
-        }
-    }
-
-    fn episode(show: &str, title: &str) -> Episode {
+    fn mac(show: &str, title: &str, day: Option<u32>, size: u64) -> Episode {
         Episode {
             id: "1".into(),
             title: title.into(),
             show_name: show.into(),
             duration_secs: 3600.0,
-            published: Some(1_672_531_200),
+            published: day.map(|d| {
+                Local
+                    .with_ymd_and_hms(2024, 1, d, 12, 0, 0)
+                    .unwrap()
+                    .timestamp()
+            }),
             on_drive: false,
             file_path: PathBuf::from("/path/to/ep1.mp3"),
-            file_size: 1000,
+            file_size: size,
             selected: false,
         }
     }
 
+    fn drive(show: &str, title: &str, file_name: &str, size: u64) -> Episode {
+        Episode {
+            file_path: PathBuf::from("/Volumes/USB/Podcasts/Show").join(file_name),
+            // The modification time stands in for a missing date: matching must not use it.
+            published: Some(1),
+            file_size: size,
+            ..mac(show, title, None, size)
+        }
+    }
+
+    fn matches(mac: Episode, drive: Episode) -> bool {
+        let mut list = [mac];
+        // Whatever the flag was, marking decides it.
+        list[0].on_drive = true;
+        mark_on_drive(&mut list, std::slice::from_ref(&drive));
+        let orphans = count_only_on_drive(&[drive], &list);
+        assert_eq!(orphans == 0, list[0].on_drive, "both directions agree");
+        list[0].on_drive
+    }
+
+    const MB: u64 = 1024 * 1024;
+
     #[test]
-    fn expected_path_format() {
-        assert_eq!(
-            build_expected_drive_path("Tech Talk", "Episode 1: Intro"),
-            "Tech_Talk/Episode_1-_Intro.mp3"
-        );
+    fn show_and_title_must_agree() {
+        let on_drive = || drive("Show A", "Ep 1", "2024-01-15 - Ep_1.mp3", MB);
+        assert!(matches(mac("Show A", "Ep 1", Some(15), MB), on_drive()));
+        assert!(!matches(mac("Show A", "Ep 2", Some(15), MB), on_drive()));
+        assert!(!matches(mac("Show B", "Ep 1", Some(15), MB), on_drive()));
     }
 
     #[test]
-    fn matches_by_path_size_or_duration_within_same_show() {
-        let index: DriveIndex = [
-            (
-                "Tech_Talk/Episode_1.mp3",
-                entry("/path/ep1.mp3", Some(1000), Some(100.0)),
-            ),
-            (
-                "Tech_Talk/Episode_2_Renamed.mp3",
-                entry("/path/ep2.mp3", Some(2000), Some(200.0)),
-            ),
-            (
-                "Tech_Talk/Episode_3_Renamed.mp3",
-                entry("/path/ep3.mp3", Some(3000), Some(300.0)),
-            ),
-            // Same size/duration as Episode 2 but a different show.
-            (
-                "Other_Show/Episode_1.mp3",
-                entry("/path/other.mp3", Some(2000), Some(200.0)),
-            ),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect();
-
-        // 1. Path match.
-        assert!(match_episode(
-            "Tech Talk",
-            MatchProbe {
-                title: "Episode 1",
-                ..Default::default()
-            },
-            &index
+    fn a_reused_title_is_a_different_episode() {
+        let monday = || drive("Daily", "Briefing", "2024-01-15 - Briefing.mp3", 5 * MB);
+        assert!(matches(
+            mac("Daily", "Briefing", Some(15), 5 * MB),
+            monday()
         ));
-        // 2. Size match, same show.
-        assert!(match_episode(
-            "Tech Talk",
-            MatchProbe {
-                title: "Episode 2",
-                file_size: Some(2000),
-                duration: None
-            },
-            &index
+        assert!(!matches(
+            mac("Daily", "Briefing", Some(16), 6 * MB),
+            monday()
         ));
-        // 3. Duration within 2% (303 vs 300 is 1%).
-        assert!(match_episode(
-            "Tech Talk",
-            MatchProbe {
-                title: "Episode 3",
-                file_size: None,
-                duration: Some(303.0)
-            },
-            &index
-        ));
-        // 4. Same size/duration but a different show must not match.
-        assert!(!match_episode(
-            "Other Show",
-            MatchProbe {
-                title: "Episode 4",
-                file_size: Some(1000),
-                duration: Some(100.0)
-            },
-            &index
-        ));
-        // 5. Outside the duration tolerance.
-        assert!(!match_episode(
-            "Tech Talk",
-            MatchProbe {
-                title: "Episode 5",
-                file_size: None,
-                duration: Some(310.0)
-            },
-            &index
+        assert!(!matches(
+            mac("Daily", "Briefing", Some(22), 5 * MB),
+            monday()
         ));
     }
 
     #[test]
-    fn zero_size_and_duration_never_match() {
-        let index: DriveIndex = [(
-            "Show/Other.mp3".to_string(),
-            entry("/p", Some(0), Some(0.0)),
-        )]
-        .into_iter()
-        .collect();
-        assert!(!match_episode(
-            "Show",
-            MatchProbe {
-                title: "X",
-                file_size: Some(0),
-                duration: Some(0.0)
-            },
-            &index
-        ));
-        // Path-only entries (what a sync passes) never size/duration-match.
-        let index: DriveIndex = [("Show/Other.mp3".to_string(), entry("/p", None, None))]
-            .into_iter()
-            .collect();
-        assert!(!match_episode(
-            "Show",
-            MatchProbe {
-                title: "X",
-                file_size: Some(10),
-                duration: Some(10.0)
-            },
-            &index
-        ));
+    fn a_day_out_is_the_same_episode_when_the_size_agrees() {
+        let file = || drive("Show", "Ep", "2024-01-15 - Ep.mp3", 5 * MB);
+        assert!(matches(mac("Show", "Ep", Some(14), 5 * MB + 2000), file()));
+        assert!(!matches(mac("Show", "Ep", Some(14), 0), file()));
     }
 
     #[test]
-    fn marks_episodes_that_match() {
-        let mut mac = vec![episode("Show A", "Ep 1"), episode("Show A", "Ep 2")];
-        let drive = vec![episode("Show A", "Ep 1")];
-        mark_on_drive(&mut mac, &drive);
-        assert!(mac[0].on_drive);
-        assert!(!mac[1].on_drive);
+    fn without_a_date_the_title_decides() {
+        let undated = || drive("Show", "Ep", "Ep.mp3", 1);
+        let dated = || drive("Show", "Ep", "2024-01-15 - Ep.mp3", 1);
+        assert!(matches(mac("Show", "Ep", Some(20), MB), undated()));
+        assert!(matches(mac("Show", "Ep", None, MB), undated()));
+        assert!(matches(mac("Show", "Ep", None, MB), dated()));
     }
 
     #[test]
-    fn marking_overwrites_existing_flags() {
-        let mut mac = vec![episode("Show A", "Ep 1")];
-        mac[0].on_drive = true;
-        mark_on_drive(&mut mac, &[]);
-        assert!(!mac[0].on_drive);
+    fn names_match_however_they_were_written() {
+        for (library, on_drive) in [
+            ("Show & Tell", "Show and Tell"),
+            ("What? A/B: test", "What- A-B- test"),
+            ("foo_ bar", "foo  bar"),
+            // Composed in the library, decomposed on a FAT or exFAT drive.
+            ("Caf\u{e9}", "Cafe\u{301}"),
+            ("\u{30d0}", "\u{30cf}\u{3099}"),
+        ] {
+            assert!(
+                matches(
+                    mac(library, library, None, 1),
+                    drive(on_drive, on_drive, "x.mp3", 1)
+                ),
+                "{library}"
+            );
+        }
     }
 
     #[test]
-    fn marking_tolerates_mismatched_sanitisation() {
-        // Mac "Show & Tell" and the drive's "Show and Tell" both sanitise to "Show_and_Tell".
-        let mut mac = vec![episode("Show & Tell", "Ep 1")];
-        let drive = vec![episode("Show and Tell", "Ep 1")];
-        mark_on_drive(&mut mac, &drive);
-        assert!(mac[0].on_drive);
-    }
-
-    #[test]
-    fn marking_through_the_public_api() {
-        let mut mac = vec![episode("Show A", "Ep 1")];
-        crate::api::mark_on_drive(&mut mac, &[episode("Show A", "Ep 1")]);
-        assert!(mac[0].on_drive);
+    fn counts_the_only_copies() {
+        let library = [mac("Show", "Kept", Some(15), MB)];
+        let doomed = [
+            drive("Show", "Kept", "2024-01-15 - Kept.mp3", MB),
+            drive("Show", "Kept", "2023-06-01 - Kept.mp3", MB),
+            drive("Show", "Gone", "2024-01-15 - Gone.mp3", MB),
+        ];
+        assert_eq!(count_only_on_drive(&doomed, &library), 2);
+        assert_eq!(count_only_on_drive(&doomed, &[]), 3);
     }
 }

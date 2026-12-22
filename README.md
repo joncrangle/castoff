@@ -15,7 +15,7 @@ A native macOS app that copies your downloaded Apple Podcasts episodes to an ext
 - ⏏️ **Eject** the drive from the toolbar, or from the notice when a sync finishes.
 - 💾 **Drive detection**: notices drives as they are plugged in, and selects your favourite automatically.
 - 📥 **Stays current**: new downloads in Apple Podcasts show up without a refresh, and your selection survives reloads.
-- 🏷️ **Device-friendly files**: ID3 tags on MP3s and file names that are safe on FAT32/exFAT.
+- 🏷️ **Device-friendly files**: MP3 tags that keep the artwork and chapters, and file names that are safe on FAT32/exFAT.
 - 🎨 **16 themes**, light and dark, with **System** following your Mac's appearance; a full menu bar and keyboard shortcuts for everything.
 
 ## Using Castoff

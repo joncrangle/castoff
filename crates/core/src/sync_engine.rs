@@ -1,28 +1,30 @@
 //! Planning and running a sync, and deleting from the drive.
 //!
-//! A sync is: build the drive index, plan what's missing, copy each file with chunked progress
-//! (then ID3-tag it), then tidy the drive. Worth knowing:
+//! A sync is: list the drive, plan what's missing, copy each file with chunked progress (and an
+//! updated ID3 tag), then tidy the drive. Worth knowing:
 //!
 //! * a file that fails to copy is recorded and the sync carries on;
-//! * files are copied to `<name>.castoff-part` and renamed once complete (and tagged), so a crash
-//!   or a cancel can never leave a short file under a real name;
+//! * files are copied to `<name>.castoff-part` and renamed once complete and flushed, so a
+//!   crash or a cancel can never leave a short file under a real name;
 //! * the final cleanup removes hidden files and any show folders left empty.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, Cursor, ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::api::{Episode, SyncOutcome, TransferProgress};
-use crate::drive_scan::{PODCASTS_DIR, build_drive_index};
+use crate::drive_scan::{PODCASTS_DIR, not_available, scan_drive_episodes};
 use crate::format::{format_date_opt, sanitize_filename};
 use crate::fsutil::{
-    PARTIAL_SUFFIX, file_size, get_extension, is_system_hidden_file, remove_dir_if_empty,
+    PARTIAL_SUFFIX, file_size, get_extension, is_media_file, is_system_hidden_file,
+    remove_dir_if_empty,
 };
-use crate::matching::{DriveIndex, IndexEntry, MatchProbe, match_episode};
-use crate::tagging::{PodcastTags, is_taggable, write_tags};
+use crate::matching::DriveIndex;
+use crate::tagging::{PodcastTags, is_taggable, retag};
 
 /// Copy buffer: 1 MiB.
 pub const DEFAULT_CHUNK_SIZE: usize = 1024 * 1024;
@@ -61,6 +63,8 @@ pub struct CopyItem {
 pub struct SyncPlan {
     pub to_copy: Vec<CopyItem>,
     pub total_bytes: u64,
+    /// (episode, why) for files that aren't audio or video, such as a PDF.
+    pub unsupported: Vec<(String, String)>,
 }
 
 impl SyncPlan {
@@ -90,24 +94,6 @@ pub fn format_dest_path(
         .join(file_name)
 }
 
-/// The index with only the paths kept, so a sync matches by expected path alone (never by size or
-/// duration).
-fn path_only(index: DriveIndex) -> DriveIndex {
-    index
-        .into_iter()
-        .map(|(key, entry)| {
-            (
-                key,
-                IndexEntry {
-                    path: entry.path,
-                    size: None,
-                    duration: None,
-                },
-            )
-        })
-        .collect()
-}
-
 /// Works out what needs copying. Episodes are grouped by show (shows in order of first
 /// appearance), then skipped if already flagged `on_drive`, without a source file, matched in the
 /// drive index, or already present at their destination with content. Two episodes that map to the
@@ -127,10 +113,15 @@ pub fn create_plan(episodes: &[Episode], drive_root: &Path, index: &DriveIndex) 
             if ep.on_drive || ep.file_path.as_os_str().is_empty() {
                 continue;
             }
-            if match_episode(show, MatchProbe::from(ep), index) {
+            if index.has(ep) {
                 continue;
             }
             let ext = get_extension(&ep.file_path.to_string_lossy());
+            if !is_media_file(&ext) {
+                let why = format!("{ext} files aren’t audio or video");
+                plan.unsupported.push((ep.title.clone(), why));
+                continue;
+            }
             let dest = format_dest_path(drive_root, show, &ep.title, ep.published, &ext);
             if file_size(&dest) > 0 || !seen_dests.insert(dest.clone()) {
                 continue;
@@ -227,47 +218,112 @@ fn partial_path(dest: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-enum CopyEnd {
-    Done,
-    Cancelled,
+/// macOS memory pages are 16 KiB (4 KiB on Intel). Uncached writes from a buffer that isn't
+/// aligned to one were up to five times slower on FAT32.
+const PAGE: usize = 16 * 1024;
+/// How much may be written before a flush when the cache can't be bypassed.
+const FLUSH_INTERVAL: usize = 16 * 1024 * 1024;
+
+/// Makes writes to `file` go to the drive instead of waiting in macOS's cache, so progress means
+/// bytes on the drive. Returns whether the filesystem agreed.
+///
+/// The alternative, a flush after every chunk, is what makes slow cards crawl: each one also
+/// updates the file table. Raspberry Pi Imager and Etcher write cards this way too.
+fn bypass_cache(file: &File) -> bool {
+    // SAFETY: `file` is open for the whole call, and F_NOCACHE takes an int.
+    unsafe { libc::fcntl(file.as_raw_fd(), libc::F_NOCACHE, 1) == 0 }
 }
 
-/// Copies one item to its `.castoff-part` file in `chunk_size` pieces, syncing each to disk (so
-/// progress means bytes on the drive) and checking `cancel` before every chunk. On cancel or error
-/// the partial file is removed.
+/// Hands `file`'s cached writes to the drive, without making the drive empty its own cache.
+fn flush_to_drive(file: &File) -> io::Result<()> {
+    // SAFETY: `file` is open for the whole call.
+    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Waits until `file` is safely stored. Some external drives (exFAT ones especially) don't take
+/// the full flush macOS offers and get the ordinary one; any other failure is real.
+fn flush_completely(file: &File) -> io::Result<()> {
+    match file.sync_all() {
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::ENOTTY | libc::ENOTSUP | libc::EOPNOTSUPP | libc::EINVAL)
+            ) =>
+        {
+            flush_to_drive(file)
+        }
+        result => result,
+    }
+}
+
+/// Fills `buf` unless the input ends first; returns how much was read.
+fn read_full(input: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut len = 0;
+    while len < buf.len() {
+        match input.read(&mut buf[len..]) {
+            Ok(0) => break,
+            Ok(n) => len += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(len)
+}
+
+/// Copies one item to its `.castoff-part` file, tag first, in whole chunks from front to back,
+/// checking `cancel` before each. `on_progress` gets the bytes of this item done so far.
+/// Returns the written file, still to be flushed, or `None` when cancelled.
 fn copy_to_partial(
     item: &CopyItem,
     partial: &Path,
     cancel: &AtomicBool,
     opts: &ExecOptions,
-    bytes_done: &mut u64,
     on_progress: &mut dyn FnMut(u64),
-) -> std::io::Result<CopyEnd> {
+) -> io::Result<Option<File>> {
     let mut src = File::open(&item.source)?;
-    let mut out = File::create(partial)?;
-    let mut buf = vec![0u8; opts.chunk_size.max(1)];
-    let mut last_emit: Option<Instant> = None;
+    let tag = if is_taggable(&item.dest) {
+        let tags = PodcastTags::for_episode(&item.title, &item.show_name, item.published);
+        retag(&mut src, &tags)?
+    } else {
+        Vec::new()
+    };
+    let mut input = Cursor::new(tag).chain(src);
 
+    let mut out = File::create(partial)?;
+    let uncached = bypass_cache(&out);
+    let chunk = opts.chunk_size.max(1);
+    let mut space = vec![0u8; chunk + PAGE];
+    let start = space.as_ptr().align_offset(PAGE).min(PAGE);
+    let buf = &mut space[start..start + chunk];
+
+    let mut written: u64 = 0;
+    let mut unflushed = 0;
+    let mut last_emit: Option<Instant> = None;
     loop {
         if cancel.load(Ordering::Relaxed) {
-            return Ok(CopyEnd::Cancelled);
+            return Ok(None);
         }
-        let n = match src.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
+        let n = read_full(&mut input, buf)?;
+        if n == 0 {
+            return Ok(Some(out));
+        }
         out.write_all(&buf[..n])?;
-        out.sync_data()?;
-        *bytes_done += n as u64;
+        written += n as u64;
+        unflushed += n;
+        if !uncached && unflushed >= FLUSH_INTERVAL {
+            flush_to_drive(&out)?;
+            unflushed = 0;
+        }
         if last_emit.is_none_or(|t| t.elapsed() >= opts.progress_interval) {
             last_emit = Some(Instant::now());
-            on_progress(*bytes_done);
+            // The tag can make the copy a little bigger than the original.
+            on_progress(written.min(item.size));
         }
     }
-    out.flush()?;
-    Ok(CopyEnd::Done)
 }
 
 enum RunEnd {
@@ -286,15 +342,13 @@ fn execute_plan(
 ) -> RunEnd {
     reporter.start_clock();
     let mut bytes_done: u64 = 0;
-    let mut planned_so_far: u64 = 0;
     let mut copied = 0;
-    let mut failed: Vec<(String, String)> = Vec::new();
+    let mut failed = plan.unsupported.clone();
 
     for (index, item) in plan.to_copy.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return RunEnd::Cancelled;
         }
-        planned_so_far += item.size;
         reporter.working_on(item.title.clone(), index, bytes_done);
 
         let partial = partial_path(&item.dest);
@@ -303,50 +357,47 @@ fn execute_plan(
             None => Ok(()),
         };
         let copy_result = prepared.and_then(|()| {
-            let title = item.title.clone();
-            copy_to_partial(
-                item,
-                &partial,
-                cancel,
-                opts,
-                &mut bytes_done,
-                &mut |bytes| {
-                    reporter.working_on(title.clone(), index, bytes);
-                },
-            )
+            copy_to_partial(item, &partial, cancel, opts, &mut |bytes| {
+                reporter.working_on(item.title.clone(), index, bytes_done + bytes);
+            })
         });
-
-        match copy_result {
-            Ok(CopyEnd::Cancelled) => {
+        // In step with the plan, whatever was really read.
+        let item_end = bytes_done + item.size;
+        let result = match copy_result {
+            Ok(None) => {
                 let _ = fs::remove_file(&partial);
                 return RunEnd::Cancelled;
             }
-            Ok(CopyEnd::Done) => {
-                reporter.working_on(format!("Tagging: {}", item.title), index, bytes_done);
-                if is_taggable(&item.dest) {
-                    // Tagging is best effort: an untagged episode is still a good episode.
-                    let tags =
-                        PodcastTags::for_episode(&item.title, "", &item.show_name, item.published);
-                    let _ = write_tags(&partial, &tags);
-                }
-                match fs::rename(&partial, &item.dest) {
-                    Ok(()) => copied += 1,
-                    Err(e) => {
-                        let _ = fs::remove_file(&partial);
-                        failed.push((item.title.clone(), e.to_string()));
-                    }
-                }
+            Ok(Some(file)) => {
+                reporter.working_on(format!("Finishing: {}", item.title), index, item_end);
+                flush_completely(&file).and_then(|()| fs::rename(&partial, &item.dest))
             }
+            Err(e) => Err(e),
+        };
+        bytes_done = item_end;
+        match result {
+            Ok(()) => copied += 1,
             Err(e) => {
                 let _ = fs::remove_file(&partial);
                 failed.push((item.title.clone(), e.to_string()));
-                // Keep the byte counter in step with the plan after a short or skipped file.
-                bytes_done = bytes_done.max(planned_so_far);
             }
         }
     }
     reporter.complete();
     RunEnd::Finished { copied, failed }
+}
+
+/// Stores the new files' names too: a rename is a change to the folder, not the file. Best
+/// effort, as the files themselves are safe.
+fn flush_folders(plan: &SyncPlan) {
+    let folders: HashSet<&Path> = plan
+        .to_copy
+        .iter()
+        .filter_map(|i| i.dest.parent())
+        .collect();
+    for folder in folders {
+        let _ = File::open(folder).and_then(|f| flush_completely(&f));
+    }
 }
 
 /// Tidies the drive after a sync: in each show folder, removes stale partial copies and system
@@ -379,7 +430,7 @@ pub fn cleanup_drive(drive_root: &Path) {
 
 /// A whole sync: index the drive, plan, copy, clean up.
 ///
-/// `progress` sees `"Preparing..."`, then the plan's totals, then per-file / per-chunk / tagging
+/// `progress` sees `"Preparing..."`, then the plan's totals, then per-file / per-chunk / finishing
 /// updates, a final "complete" update and `"Finalizing drive..."`. `cancel` is checked before
 /// every chunk; cancelling removes the partial file, skips the cleanup, and keeps files already
 /// finished.
@@ -391,17 +442,14 @@ pub fn run_sync(
     progress: &mut dyn FnMut(TransferProgress),
 ) -> Result<SyncOutcome, String> {
     if !drive_root.is_dir() {
-        return Err(format!(
-            "{} is not available. Is the drive still connected?",
-            drive_root.display()
-        ));
+        return Err(not_available(drive_root));
     }
     let mut reporter = Reporter::new(progress);
     reporter.preparing();
 
-    let index = path_only(build_drive_index(drive_root));
+    let index = DriveIndex::new(&scan_drive_episodes(drive_root)?);
     let plan = create_plan(episodes, drive_root, &index);
-    if plan.to_copy.is_empty() {
+    if plan.to_copy.is_empty() && plan.unsupported.is_empty() {
         return Ok(SyncOutcome::AlreadySynced);
     }
     if cancel.load(Ordering::Relaxed) {
@@ -414,6 +462,7 @@ pub fn run_sync(
         RunEnd::Finished { copied, failed } => {
             reporter.finalizing();
             cleanup_drive(drive_root);
+            flush_folders(&plan);
             Ok(SyncOutcome::Complete { copied, failed })
         }
     }
@@ -430,7 +479,10 @@ fn is_podcasts_root(dir: &Path) -> bool {
 /// their system hidden files). A file that can't be removed (a locked card, a read-only volume)
 /// is reported in the error, after every other deletion has been made.
 ///
-/// This refuses paths that aren't audio files inside a folder named "Podcasts", so
+/// A file already gone is fine, but not when its whole `Podcasts` folder is: that's a drive that
+/// was unplugged, and nothing was deleted.
+///
+/// This refuses paths that aren't media files inside a folder named "Podcasts", so
 /// a caller handing over Mac-side episodes by mistake can't delete the Podcasts library; those are
 /// reported as an error after the legitimate deletions have been made.
 pub fn delete_files(episodes: &[Episode]) -> Result<(), String> {
@@ -441,17 +493,26 @@ pub fn delete_files(episodes: &[Episode]) -> Result<(), String> {
     for ep in episodes {
         let path = &ep.file_path;
         let in_podcasts_folder = path.components().any(|c| c.as_os_str() == PODCASTS_DIR);
-        let is_audio = path
+        let is_media = path
             .file_name()
-            .is_some_and(|n| crate::fsutil::is_audio_file(&n.to_string_lossy()));
-        if !in_podcasts_folder || !is_audio {
+            .is_some_and(|n| is_media_file(&n.to_string_lossy()));
+        if !in_podcasts_folder || !is_media {
             refused.push(path.display().to_string());
             continue;
         }
-        let is_file = fs::symlink_metadata(path)
-            .map(|m| !m.is_dir())
-            .unwrap_or(false);
-        if is_file && let Err(e) = fs::remove_file(path) {
+        let removed = match fs::symlink_metadata(path) {
+            Ok(m) if m.is_dir() => Ok(()),
+            Ok(_) => fs::remove_file(path),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let podcasts = path.ancestors().find(|p| is_podcasts_root(p));
+                if let Some(root) = podcasts.filter(|p| !p.exists()).and_then(Path::parent) {
+                    return Err(not_available(root));
+                }
+                Ok(())
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = removed {
             let name = path.file_name().map_or_else(
                 || path.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
@@ -471,22 +532,26 @@ pub fn delete_files(episodes: &[Episode]) -> Result<(), String> {
         }
     }
 
+    let mut problems: Vec<String> = Vec::new();
     if !failed.is_empty() {
-        return Err(format!(
+        problems.push(format!(
             "Could not delete {} of {} file(s): {}",
             failed.len(),
             episodes.len(),
             failed.join("; ")
         ));
     }
-    if refused.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "Refused to delete {} file(s) that are not audio files in a Podcasts folder: {}",
+    if !refused.is_empty() {
+        problems.push(format!(
+            "Refused to delete {} file(s) that are not episodes in a Podcasts folder: {}",
             refused.len(),
             refused.join(", ")
-        ))
+        ));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join(". "))
     }
 }
 
@@ -660,7 +725,7 @@ mod tests {
         let plan = create_plan(
             &three_show_episodes(mac.path()),
             drive.path(),
-            &DriveIndex::new(),
+            &DriveIndex::default(),
         );
         let titles: Vec<&str> = plan.to_copy.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(
@@ -682,7 +747,7 @@ mod tests {
         let plan = create_plan(
             &three_show_episodes(mac.path()),
             drive.path(),
-            &DriveIndex::new(),
+            &DriveIndex::default(),
         );
         let ep1 = &plan.to_copy[0];
         assert_eq!(
@@ -703,15 +768,9 @@ mod tests {
     fn plan_skips_episodes_matched_in_the_index() {
         let mac = TempDir::new().unwrap();
         let drive = TempDir::new().unwrap();
-        let mut index = DriveIndex::new();
-        index.insert(
-            "Tech_Talk/Episode_1-_Getting_Started.mp3".into(),
-            IndexEntry {
-                path: "/Volumes/USB/x.mp3".into(),
-                size: None,
-                duration: None,
-            },
-        );
+        let mut there = three_show_episodes(mac.path()).remove(0);
+        there.file_path = "/Volumes/USB/Podcasts/Tech_Talk/x.mp3".into();
+        let index = DriveIndex::new(&[there]);
         let plan = create_plan(&three_show_episodes(mac.path()), drive.path(), &index);
         // Episode 1 on the drive, Episode 2 flagged: two left.
         assert_eq!(plan.total_files(), 2);
@@ -725,7 +784,7 @@ mod tests {
     #[test]
     fn plan_for_nothing_is_empty() {
         let drive = TempDir::new().unwrap();
-        let plan = create_plan(&[], drive.path(), &DriveIndex::new());
+        let plan = create_plan(&[], drive.path(), &DriveIndex::default());
         assert!(plan.to_copy.is_empty());
         assert_eq!((plan.total_files(), plan.total_bytes), (0, 0));
     }
@@ -748,7 +807,7 @@ mod tests {
             &drive.path().join("Podcasts/Show/2024-01-02 - Is_empty.mp3"),
             b"",
         );
-        let plan = create_plan(&eps, drive.path(), &DriveIndex::new());
+        let plan = create_plan(&eps, drive.path(), &DriveIndex::default());
         assert_eq!(plan.to_copy.len(), 1);
         assert_eq!(plan.to_copy[0].title, "Is empty");
     }
@@ -763,7 +822,7 @@ mod tests {
         let mut blank = a.clone();
         blank.file_path = PathBuf::new();
         blank.title = "Blank".into();
-        let plan = create_plan(&[a, b, blank], drive.path(), &DriveIndex::new());
+        let plan = create_plan(&[a, b, blank], drive.path(), &DriveIndex::default());
         assert_eq!(plan.to_copy.len(), 1);
         assert_eq!(plan.total_bytes, 10);
     }
@@ -777,7 +836,7 @@ mod tests {
             mac_episode(mac.path(), "A", "a1", 2, ".mp3", 1),
             mac_episode(mac.path(), "B", "b2", 3, ".mp3", 1),
         ];
-        let plan = create_plan(&eps, drive.path(), &DriveIndex::new());
+        let plan = create_plan(&eps, drive.path(), &DriveIndex::default());
         let order: Vec<&str> = plan.to_copy.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(order, ["b1", "b2", "a1"]);
     }
@@ -788,7 +847,7 @@ mod tests {
         let drive = TempDir::new().unwrap();
         let m4a = mac_episode(mac.path(), "Show", "A", 1, ".m4a", 1);
         let bare = mac_episode(mac.path(), "Show", "B", 2, "", 1);
-        let plan = create_plan(&[m4a, bare], drive.path(), &DriveIndex::new());
+        let plan = create_plan(&[m4a, bare], drive.path(), &DriveIndex::default());
         assert!(plan.to_copy[0].dest.to_string_lossy().ends_with("A.m4a"));
         assert!(plan.to_copy[1].dest.to_string_lossy().ends_with("B.mp3"));
     }
@@ -846,7 +905,7 @@ mod tests {
         assert_eq!((planned.total_files, planned.total_bytes), (2, 3500));
         assert_eq!(planned.current_file, "Preparing...");
 
-        // File 1: initial, 3 chunks (1000+1000+500), tagging; file 2: initial, 1 chunk, tagging.
+        // File 1: initial, 3 chunks (1000+1000+500), finishing; file 2: initial, 1 chunk, finishing.
         let labels: Vec<(&str, usize, u64)> = events[2..events.len() - 2]
             .iter()
             .map(|e| (e.current_file.as_str(), e.files_done, e.bytes_transferred))
@@ -858,10 +917,10 @@ mod tests {
                 ("Ep One", 0, 1000),
                 ("Ep One", 0, 2000),
                 ("Ep One", 0, 2500),
-                ("Tagging: Ep One", 0, 2500),
+                ("Finishing: Ep One", 0, 2500),
                 ("Ep Two", 1, 2500),
                 ("Ep Two", 1, 3500),
-                ("Tagging: Ep Two", 1, 3500),
+                ("Finishing: Ep Two", 1, 3500),
             ]
         );
 
@@ -983,21 +1042,13 @@ mod tests {
         let mac = TempDir::new().unwrap();
         let drive = TempDir::new().unwrap();
         let ep = mac_episode(mac.path(), "Tech Talk", "Ep 1", 15, ".mp3", 100);
-        // Already on the drive under a different date prefix: the path-based match catches it.
-        write(
-            &drive
-                .path()
-                .join("Podcasts/Tech_Talk/2023-05-05 - Ep_1.mp3"),
-            b"old",
-        );
+        // A name without a date, as another tool might have written it, still counts.
+        write(&drive.path().join("Podcasts/Tech_Talk/Ep_1.mp3"), b"old");
         let cancel = AtomicBool::new(false);
         let (result, events) = run(&[ep], drive.path(), &cancel, &tiny_chunks());
         assert_eq!(result.unwrap(), SyncOutcome::AlreadySynced);
         assert_eq!(events.len(), 1, "only the Preparing... update");
-        assert_eq!(
-            files_under(drive.path()),
-            ["Podcasts/Tech_Talk/2023-05-05 - Ep_1.mp3"]
-        );
+        assert_eq!(files_under(drive.path()), ["Podcasts/Tech_Talk/Ep_1.mp3"]);
     }
 
     #[test]
@@ -1011,9 +1062,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sync_matches_by_path_only_not_by_size() {
-        // A different episode with the same size sits in the same show on the drive. A sync
-        // drops sizes from the index, so it is still copied.
+    fn the_same_size_is_not_the_same_episode() {
         let mac = TempDir::new().unwrap();
         let drive = TempDir::new().unwrap();
         let ep = mac_episode(mac.path(), "Show", "New one", 15, ".m4a", 300);
@@ -1046,6 +1095,69 @@ mod tests {
             run(&eps, drive.path(), &cancel, &tiny_chunks()).0.unwrap(),
             SyncOutcome::AlreadySynced
         );
+    }
+
+    /// Syncs one episode, then checks the list shows it on the drive and a second sync agrees.
+    fn assert_round_trip(ep: &Episode, drive: &Path) {
+        let cancel = AtomicBool::new(false);
+        let one = std::slice::from_ref(ep);
+        assert_eq!(
+            run(one, drive, &cancel, &tiny_chunks()).0.unwrap(),
+            SyncOutcome::Complete {
+                copied: 1,
+                failed: vec![]
+            },
+            "{}",
+            ep.title
+        );
+        let mut list = [ep.clone()];
+        crate::api::mark_on_drive(&mut list, &scan_drive_episodes(drive).unwrap());
+        assert!(list[0].on_drive, "{} shows as on the drive", ep.title);
+        assert_eq!(
+            run(one, drive, &cancel, &tiny_chunks()).0.unwrap(),
+            SyncOutcome::AlreadySynced
+        );
+    }
+
+    #[test]
+    fn whatever_is_copied_shows_as_on_the_drive() {
+        let mac = TempDir::new().unwrap();
+        let drive = TempDir::new().unwrap();
+        for (title, ext) in [
+            ("Plain", ".mp3"),
+            ("foo_ bar", ".mp3"),
+            ("Caf\u{e9}", ".mp3"),
+            ("Video", ".mp4"),
+            ("Book", ".m4b"),
+        ] {
+            assert_round_trip(
+                &mac_episode(mac.path(), "Show", title, 15, ext, 3000),
+                drive.path(),
+            );
+        }
+        let mut undated = mac_episode(mac.path(), "Show", "Undated", 15, ".mp3", 3000);
+        undated.published = None;
+        assert_round_trip(&undated, drive.path());
+        // The same title a week later is another episode.
+        let next = mac_episode(mac.path(), "Show", "Plain", 22, ".mp3", 3000);
+        assert_round_trip(&next, drive.path());
+    }
+
+    #[test]
+    fn a_file_that_is_not_media_is_reported_not_copied() {
+        let mac = TempDir::new().unwrap();
+        let drive = TempDir::new().unwrap();
+        let pdf = mac_episode(mac.path(), "Show", "Notes", 1, ".pdf", 10);
+        let cancel = AtomicBool::new(false);
+        let (result, _) = run(&[pdf], drive.path(), &cancel, &tiny_chunks());
+        match result.unwrap() {
+            SyncOutcome::Complete { copied: 0, failed } => {
+                assert_eq!(failed[0].0, "Notes");
+                assert!(failed[0].1.contains(".pdf"), "{}", failed[0].1);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(files_under(drive.path()).is_empty());
     }
 
     #[test]
@@ -1336,6 +1448,16 @@ mod tests {
         delete_files(&[drive_episode(&ghost), drive_episode(&real)]).unwrap();
         assert!(files_under(drive.path()).is_empty());
         assert!(root.exists(), "the Podcasts folder itself stays");
+    }
+
+    #[test]
+    fn delete_on_an_unplugged_drive_is_an_error() {
+        let gone = Path::new("/Volumes/castoff-no-such-drive/Podcasts/Show/a.mp3");
+        let err = delete_files(&[drive_episode(gone)]).unwrap_err();
+        assert!(
+            err.starts_with("/Volumes/castoff-no-such-drive is not available"),
+            "{err}"
+        );
     }
 
     #[test]

@@ -1,45 +1,44 @@
 //! ID3 tagging of copied episodes.
 //!
-//! This *replaces* the file's ID3v2 tag with one holding only the
-//! frames below; the audio is untouched.
+//! The podcast's own tag is kept (artwork, chapters, artist) with the fields below set to what
+//! Apple Podcasts shows. The audio is untouched.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use chrono::{DateTime, Datelike, Local, TimeZone, Utc};
+use chrono::Datelike;
 use id3::{Tag, TagLike, Version, frame::Comment};
 
-/// What gets written. Empty fields are skipped.
+use crate::format::local_date;
+
+/// What gets written. Empty fields are left as they are in the file's own tag.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PodcastTags {
     pub title: String,
-    pub artist: String,
     pub album: String,
     pub genre: String,
-    pub comment: String,
+    /// Only for a file that names no artist.
+    pub fallback_artist: String,
+    /// Only for a file with no comment.
+    pub fallback_comment: String,
     pub year: Option<i32>,
 }
 
 impl PodcastTags {
-    /// The tags written for a synced episode: title, album = show, genre "Podcast", the
-    /// year (local time) and a "Published: YYYY-MM-DD" comment (UTC date).
+    /// The tags written for a synced episode: title, album = show, genre "Podcast" and the year
+    /// (local time). A file without an artist gets the show, and one without a comment gets
+    /// "Published: YYYY-MM-DD" (local date).
     ///
     /// The year and comment are left out when the publication date is unknown.
-    pub fn for_episode(title: &str, author: &str, show_name: &str, published: Option<i64>) -> Self {
-        let published = published.filter(|&p| p != 0);
-        let year = published
-            .and_then(|p| Local.timestamp_opt(p, 0).single())
-            .map(|dt| dt.year());
-        let comment = published
-            .and_then(|p| DateTime::<Utc>::from_timestamp(p, 0))
-            .map(|dt| format!("Published: {}", dt.format("%Y-%m-%d")))
-            .unwrap_or_default();
+    pub fn for_episode(title: &str, show_name: &str, published: Option<i64>) -> Self {
+        let date = published.and_then(local_date);
         PodcastTags {
             title: title.to_string(),
-            artist: author.to_string(),
             album: show_name.to_string(),
             genre: "Podcast".to_string(),
-            comment,
-            year,
+            fallback_artist: show_name.to_string(),
+            fallback_comment: date.map_or_else(String::new, |d| format!("Published: {d}")),
+            year: date.map(|d| d.year()),
         }
     }
 }
@@ -49,20 +48,43 @@ impl PodcastTags {
 pub fn is_taggable(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
-        || path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.to_ascii_lowercase().ends_with(".mp3.castoff-part"))
 }
 
-/// Writes `tags` into the file as an ID3v2.3 tag, replacing any existing ID3v2 tag.
-pub fn write_tags(path: &Path, tags: &PodcastTags) -> Result<(), String> {
-    let mut tag = Tag::new();
+/// The ID3v2.3 tag to write in place of the one `source` starts with, leaving `source` where its
+/// audio begins. A copy is these bytes and then the rest of `source`, so a slow card is written
+/// once, front to back.
+///
+/// Tagging is best effort: when it can't be done this is empty and `source` is at its start, for
+/// a plain copy.
+pub fn retag<R: Read + Seek>(source: &mut R, tags: &PodcastTags) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let made = merged_tag(source, tags)
+        .write_to(&mut bytes, Version::Id3v23)
+        .is_ok();
+    let end = source.seek(SeekFrom::End(0))?;
+    source.seek(SeekFrom::Start(0))?;
+    let audio = match Tag::skip(&mut *source) {
+        Ok(true) => source.stream_position()?,
+        // No tag. (`skip` has read ahead to find out.)
+        Ok(false) => 0,
+        // Not a tag anyone can measure.
+        Err(_) => end,
+    };
+    // A tag that claims the whole file is damaged: better its old tag than no audio.
+    if !made || audio >= end {
+        source.seek(SeekFrom::Start(0))?;
+        return Ok(Vec::new());
+    }
+    source.seek(SeekFrom::Start(audio))?;
+    Ok(bytes)
+}
+
+fn merged_tag<R: Read + Seek>(source: &mut R, tags: &PodcastTags) -> Tag {
+    // A damaged tag keeps what could be read of it.
+    let mut tag =
+        Tag::read_from2(source).unwrap_or_else(|e| e.partial_tag.unwrap_or_else(Tag::new));
     if !tags.title.is_empty() {
         tag.set_title(tags.title.as_str());
-    }
-    if !tags.artist.is_empty() {
-        tag.set_artist(tags.artist.as_str());
     }
     if !tags.album.is_empty() {
         tag.set_album(tags.album.as_str());
@@ -70,138 +92,149 @@ pub fn write_tags(path: &Path, tags: &PodcastTags) -> Result<(), String> {
     if !tags.genre.is_empty() {
         tag.set_genre(tags.genre.as_str());
     }
+    if tag.artist().is_none_or(|a| a.trim().is_empty()) && !tags.fallback_artist.is_empty() {
+        tag.set_artist(tags.fallback_artist.as_str());
+    }
     if let Some(year) = tags.year {
+        // ID3v2.4's date, which v2.3 players don't read.
+        tag.remove("TDRC");
         tag.set_year(year);
     }
-    if !tags.comment.is_empty() {
+    if tag.comments().next().is_none() && !tags.fallback_comment.is_empty() {
         tag.add_frame(Comment {
             lang: "eng".to_string(),
             description: String::new(),
-            text: tags.comment.clone(),
+            text: tags.fallback_comment.clone(),
         });
     }
-    tag.write_to_path(path, Version::Id3v23)
-        .map_err(|e| format!("Failed to write tags to {}: {e}", path.display()))
+    tag
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use tempfile::TempDir;
+    use chrono::{Local, TimeZone};
+    use id3::frame::{Chapter, Picture, PictureType};
+    use std::io::Cursor;
 
-    #[test]
-    fn writes_id3_tags_to_an_empty_file() {
-        // Tag a zero-byte file and see it grow.
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("temp-test-tag.mp3");
-        fs::write(&path, []).unwrap();
-        write_tags(
-            &path,
-            &PodcastTags {
-                title: "Test Episode".into(),
-                artist: "Test Artist".into(),
-                album: "Test Album".into(),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert!(fs::metadata(&path).unwrap().len() > 0);
+    fn audio() -> Vec<u8> {
+        (0..=255u8).rev().cycle().take(5000).collect()
+    }
 
-        let tag = Tag::read_from_path(&path).unwrap();
-        assert_eq!(tag.title(), Some("Test Episode"));
-        assert_eq!(tag.artist(), Some("Test Artist"));
-        assert_eq!(tag.album(), Some("Test Album"));
+    fn episode_tags() -> PodcastTags {
+        let noon = Local.with_ymd_and_hms(2024, 1, 15, 12, 0, 0).unwrap();
+        PodcastTags::for_episode("Episode: One", "Tech Talk", Some(noon.timestamp()))
+    }
+
+    /// `file` as a sync would write it.
+    fn retagged(file: &[u8]) -> Vec<u8> {
+        let mut source = Cursor::new(file);
+        let mut out = retag(&mut source, &episode_tags()).unwrap();
+        source.read_to_end(&mut out).unwrap();
+        out
+    }
+
+    fn with_tag(tag: &Tag, version: Version) -> Vec<u8> {
+        let mut file = Vec::new();
+        tag.write_to(&mut file, version).unwrap();
+        file.extend(audio());
+        file
     }
 
     #[test]
-    fn writes_every_field_and_keeps_the_audio() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("ep.mp3");
-        let audio: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
-        fs::write(&path, &audio).unwrap();
+    fn an_untagged_file_gets_every_field() {
+        let out = retagged(&audio());
+        assert!(out.starts_with(b"ID3\x03"), "ID3v2.3 header");
+        assert!(out.ends_with(&audio()), "audio untouched");
 
-        let tags = PodcastTags {
-            title: "Episode: One".into(),
-            artist: "Host A".into(),
-            album: "Tech Talk".into(),
-            genre: "Podcast".into(),
-            comment: "Published: 2024-01-15".into(),
-            year: Some(2024),
-        };
-        write_tags(&path, &tags).unwrap();
-
-        let tag = Tag::read_from_path(&path).unwrap();
+        let tag = Tag::read_from2(Cursor::new(&out)).unwrap();
         assert_eq!(tag.title(), Some("Episode: One"));
-        assert_eq!(tag.artist(), Some("Host A"));
+        assert_eq!(tag.artist(), Some("Tech Talk"));
         assert_eq!(tag.album(), Some("Tech Talk"));
         assert_eq!(tag.genre(), Some("Podcast"));
         assert_eq!(tag.year(), Some(2024));
         let comment = tag.comments().next().unwrap();
         assert_eq!(comment.text, "Published: 2024-01-15");
         assert_eq!(comment.lang, "eng");
-
-        let bytes = fs::read(&path).unwrap();
-        assert!(bytes.starts_with(b"ID3\x03"), "ID3v2.3 header");
-        assert!(bytes.ends_with(&audio), "audio payload untouched");
     }
 
     #[test]
-    fn replaces_an_existing_tag_instead_of_stacking_a_second() {
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("ep.mp3");
-        let audio = vec![0xFFu8; 2000];
-        fs::write(&path, &audio).unwrap();
+    fn the_files_own_tag_is_kept_and_updated() {
+        for version in [Version::Id3v22, Version::Id3v23, Version::Id3v24] {
+            let mut own = Tag::new();
+            own.set_title("Old title");
+            own.set_artist("Host");
+            own.set_text("TCOM", "Composer");
+            own.add_frame(Comment {
+                lang: "eng".into(),
+                description: String::new(),
+                text: "Show notes".into(),
+            });
+            own.add_frame(Picture {
+                mime_type: "image/png".into(),
+                picture_type: PictureType::CoverFront,
+                description: String::new(),
+                data: vec![7; 3000],
+            });
+            // ID3v2.2 has no chapters.
+            let chapters = usize::from(version != Version::Id3v22);
+            if chapters > 0 {
+                let mut title = Tag::new();
+                title.set_title("Intro");
+                own.add_frame(Chapter {
+                    element_id: "c1".into(),
+                    start_time: 0,
+                    end_time: 90_000,
+                    start_offset: u32::MAX,
+                    end_offset: u32::MAX,
+                    frames: title.frames().cloned().collect(),
+                });
+            }
+            let out = retagged(&with_tag(&own, version));
 
-        let first = PodcastTags {
-            title: "Old title".into(),
-            artist: "Old artist".into(),
-            ..Default::default()
-        };
-        write_tags(&path, &first).unwrap();
-        let second = PodcastTags {
-            title: "New title".into(),
-            ..Default::default()
-        };
-        write_tags(&path, &second).unwrap();
-
-        let tag = Tag::read_from_path(&path).unwrap();
-        assert_eq!(tag.title(), Some("New title"));
-        assert_eq!(tag.artist(), None, "the old tag's other frames are gone");
-        let bytes = fs::read(&path).unwrap();
-        assert!(bytes.ends_with(&audio));
-        assert_eq!(bytes.windows(3).filter(|w| *w == b"ID3").count(), 1);
+            let tag = Tag::read_from2(Cursor::new(&out)).unwrap();
+            assert_eq!(tag.title(), Some("Episode: One"), "{version:?}");
+            assert_eq!(tag.artist(), Some("Host"));
+            assert_eq!(tag.get("TCOM").unwrap().content().text(), Some("Composer"));
+            assert_eq!(tag.comments().next().unwrap().text, "Show notes");
+            assert_eq!(tag.pictures().next().unwrap().data, vec![7; 3000]);
+            let kept: Vec<_> = tag.chapters().collect();
+            assert_eq!(kept.len(), chapters, "{version:?}");
+            for c in kept {
+                assert_eq!((c.element_id.as_str(), c.end_time), ("c1", 90_000));
+                assert_eq!(c.frames[0].content().text(), Some("Intro"));
+            }
+            assert!(out.ends_with(&audio()));
+            assert_eq!(
+                out.windows(3).filter(|w| *w == b"ID3").count(),
+                1,
+                "one tag, not two"
+            );
+        }
     }
 
     #[test]
-    fn failing_to_open_the_file_is_an_error() {
-        let dir = TempDir::new().unwrap();
-        let err = write_tags(&dir.path().join("missing.mp3"), &PodcastTags::default()).unwrap_err();
-        assert!(err.contains("Failed to write tags"), "{err}");
+    fn a_damaged_tag_never_costs_audio() {
+        let mut own = Tag::new();
+        own.set_title("Old title");
+        let mut file = with_tag(&own, Version::Id3v23);
+        // The first frame claims to be far bigger than the tag.
+        file[14] = 0x7f;
+        assert!(retagged(&file).ends_with(&audio()));
+        // Bigger than the file, or a version no one knows: copied as it is.
+        for (at, byte) in [(6, 0x7f), (3, 9)] {
+            let mut file = with_tag(&own, Version::Id3v23);
+            file[at] = byte;
+            assert_eq!(retagged(&file), file);
+        }
     }
 
     #[test]
-    fn episode_tags_match_the_tuis() {
-        // 2024-01-15 12:00 UTC.
-        let published = Utc
-            .with_ymd_and_hms(2024, 1, 15, 12, 0, 0)
-            .unwrap()
-            .timestamp();
-        let tags = PodcastTags::for_episode("Ep 1", "", "Tech Talk", Some(published));
-        assert_eq!(tags.title, "Ep 1");
-        assert_eq!(tags.album, "Tech Talk");
-        assert_eq!(tags.genre, "Podcast");
-        assert_eq!(tags.artist, "");
-        assert_eq!(tags.comment, "Published: 2024-01-15");
-        assert_eq!(tags.year, Some(2024));
-    }
-
-    #[test]
-    fn unknown_publication_date_leaves_year_and_comment_out() {
+    fn an_unknown_publication_date_leaves_year_and_comment_out() {
         for unknown in [None, Some(0)] {
-            let tags = PodcastTags::for_episode("Ep", "", "Show", unknown);
+            let tags = PodcastTags::for_episode("Ep", "Show", unknown);
             assert_eq!(tags.year, None);
-            assert_eq!(tags.comment, "");
+            assert_eq!(tags.fallback_comment, "");
         }
     }
 
@@ -209,9 +242,7 @@ mod tests {
     fn only_mp3s_are_taggable() {
         assert!(is_taggable(Path::new("/x/a.mp3")));
         assert!(is_taggable(Path::new("/x/a.MP3")));
-        assert!(is_taggable(Path::new("/x/a.mp3.castoff-part")));
         assert!(!is_taggable(Path::new("/x/a.m4a")));
-        assert!(!is_taggable(Path::new("/x/a.m4a.castoff-part")));
         assert!(!is_taggable(Path::new("/x/mp3")));
     }
 }

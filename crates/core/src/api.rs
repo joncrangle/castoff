@@ -38,6 +38,7 @@ pub struct Drive {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub theme: String,
+    /// Drive names, highest priority first. Older versions saved volume ids, which still count.
     pub favorite_drives: Vec<String>,
 }
 
@@ -111,7 +112,4 @@ pub trait Backend: Send + Sync + 'static {
     }
 }
 
-/// Sets `on_drive` on each Mac episode that has an equivalent in `drive`.
-pub fn mark_on_drive(mac: &mut [Episode], drive: &[Episode]) {
-    crate::matching::mark_on_drive(mac, drive)
-}
+pub use crate::matching::{count_only_on_drive, mark_on_drive};

@@ -136,9 +136,10 @@ fn query_rows(conn: &Connection) -> Result<Vec<Row>, rusqlite::Error> {
 }
 
 const SIGNATURE_QUERY: &str = "
-    SELECT COUNT(*), COALESCE(MAX(Z_PK), 0), COALESCE(SUM(LENGTH(ZASSETURL)), 0)
+    SELECT Z_PK, ZASSETURL
     FROM ZMTEPISODE
     WHERE ZASSETURL IS NOT NULL
+    ORDER BY Z_PK
 ";
 
 /// A fingerprint of the downloaded episodes: it changes when a download is added or removed,
@@ -147,13 +148,12 @@ const SIGNATURE_QUERY: &str = "
 pub fn downloads_signature(db_path: &Path) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let conn = open_read_only(db_path).ok()?;
-    let row: (i64, i64, i64) = conn
-        .query_row(SIGNATURE_QUERY, [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
-        .ok()?;
+    let mut stmt = conn.prepare(SIGNATURE_QUERY).ok()?;
+    let mut rows = stmt.query([]).ok()?;
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    row.hash(&mut h);
+    while let Some(r) = rows.next().ok()? {
+        (r.get::<_, i64>(0).ok()?, r.get::<_, String>(1).ok()?).hash(&mut h);
+    }
     Some(h.finish())
 }
 
@@ -281,6 +281,17 @@ mod tests {
             downloads_signature(&db).unwrap(),
             second,
             "a removed one too"
+        );
+        let second = downloads_signature(&db).unwrap();
+        insert(
+            &db,
+            "UPDATE ZMTEPISODE SET ZASSETURL = NULL WHERE Z_PK = 2;
+             UPDATE ZMTEPISODE SET ZASSETURL = 'file:///c.mp3' WHERE Z_PK = 1;",
+        );
+        assert_ne!(
+            downloads_signature(&db).unwrap(),
+            second,
+            "one swapped for another"
         );
     }
 

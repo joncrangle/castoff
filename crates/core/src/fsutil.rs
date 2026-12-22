@@ -17,7 +17,11 @@ pub const SYSTEM_HIDDEN_FILES: [&str; 9] = [
     ".PKInstallSandboxManager",
 ];
 
-pub const AUDIO_EXTENSIONS: [&str; 6] = [".mp3", ".m4a", ".wav", ".aac", ".ogg", ".flac"];
+/// The episode files Castoff copies, lists and deletes: audio, and video podcasts.
+pub const MEDIA_EXTENSIONS: [&str; 13] = [
+    ".mp3", ".m4a", ".m4b", ".aac", ".wav", ".aif", ".aiff", ".flac", ".ogg", ".opus", ".mp4",
+    ".m4v", ".mov",
+];
 
 /// Suffix of the in-progress copy of a file. The sync copies to `<dest>.castoff-part` and renames
 /// when complete, so an interrupted run never leaves a short file under the real name (which a
@@ -29,12 +33,12 @@ pub fn is_system_hidden_file(name: &str) -> bool {
     SYSTEM_HIDDEN_FILES.contains(&name) || name.starts_with("._")
 }
 
-/// Whether the file name ends in a known audio extension (case-insensitive).
-pub fn is_audio_file(name: &str) -> bool {
+/// Whether the file name ends in a known media extension (case-insensitive).
+pub fn is_media_file(name: &str) -> bool {
     match name.rfind('.') {
         Some(idx) => {
             let ext = name[idx..].to_lowercase();
-            AUDIO_EXTENSIONS.contains(&ext.as_str())
+            MEDIA_EXTENSIONS.contains(&ext.as_str())
         }
         None => false,
     }
@@ -72,12 +76,12 @@ pub fn cleanup_system_hidden_files(dir: &Path) -> io::Result<()> {
 }
 
 /// Whether `dir` holds nothing but system hidden entries. An unreadable directory is reported as
-/// *not* empty, so a directory that couldn't be looked into is never deleted.
+/// *not* empty, even when it fails partway, so a directory that couldn't be looked into is never
+/// deleted.
 pub fn is_dir_empty(dir: &Path) -> bool {
     match fs::read_dir(dir) {
-        Ok(entries) => entries
-            .filter_map(Result::ok)
-            .all(|e| e.file_name().to_str().is_some_and(is_system_hidden_file)),
+        Ok(mut entries) => entries
+            .all(|e| e.is_ok_and(|e| e.file_name().to_str().is_some_and(is_system_hidden_file))),
         Err(_) => false,
     }
 }
@@ -110,14 +114,14 @@ mod tests {
     }
 
     #[test]
-    fn audio_extensions() {
+    fn media_extensions() {
         for ok in [
-            "a.mp3", "a.M4A", "a.wav", "a.aac", "a.ogg", "a.flac", "x.y.mp3",
+            "a.mp3", "a.M4A", "a.wav", "a.aac", "a.ogg", "a.flac", "x.y.mp3", "a.m4b", "a.MP4",
         ] {
-            assert!(is_audio_file(ok), "{ok}");
+            assert!(is_media_file(ok), "{ok}");
         }
         for no in ["notes.txt", "mp3", "a.mp3.part", "", "a."] {
-            assert!(!is_audio_file(no), "{no}");
+            assert!(!is_media_file(no), "{no}");
         }
     }
 
