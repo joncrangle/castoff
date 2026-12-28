@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/joncrangle/castoff/compare/v0.2.1...v0.2.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* press the focused button with Return ([#10](https://github.com/joncrangle/castoff/issues/10)) ([cb4d4cb](https://github.com/joncrangle/castoff/commit/cb4d4cb0a6eb73efdbdd6f9b775169623e430144))
+
 ## [0.2.1](https://github.com/joncrangle/castoff/compare/v0.2.0...v0.2.1) (2026-12-22)
 
 
