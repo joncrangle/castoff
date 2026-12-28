@@ -19,6 +19,11 @@ const CONFIRM_GRACE: f64 = 0.5;
 /// The search field's key.
 pub const SEARCH: &str = "search-field";
 
+/// The lists in the drive menu, the theme menu and the activity log.
+pub const DRIVE_ITEMS: &str = "drive-items";
+pub const THEME_ITEMS: &str = "theme-items";
+pub const DEBUG_ITEMS: &str = "debug-items";
+
 /// A key event's name ("up", "space", "escape", "pageup", ...), or None for keys the app
 /// ignores. Text keys are not named: they start a search.
 pub fn key_name(ev: &KeyEvent) -> Option<String> {
@@ -109,6 +114,7 @@ pub fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods.shift && s.view == AppView::Normal && matches!(name.as_str(), "up" | "down") {
         s.keyboard_nav = true;
         extend_selection(s, if name == "up" { -1 } else { 1 });
+        focus_list(s, tx);
         reveal(s, tx);
         return true;
     }
@@ -261,8 +267,8 @@ pub fn act(s: &mut State, key: &str, tx: &mut Tx) -> bool {
         AppView::ThemeSelection => theme_selection(s, key),
         AppView::DriveSelection => drive_selection(s, key),
         AppView::Debug => debug(s, key, tx),
-        // A destructive or irreversible choice: Return and Escape both take the safe answer;
-        // the other takes ⌘⌫ or a click.
+        // Return presses the focused button before it gets here, and the safe answer opens with
+        // the focus. With neither button focused, Return takes the safe answer too.
         AppView::Confirm | AppView::QuitConfirm => match key {
             "return" | "escape" => {
                 close_overlay(s);
@@ -272,10 +278,29 @@ pub fn act(s: &mut State, key: &str, tx: &mut Tx) -> bool {
         },
     };
     if handled {
+        if s.view == before && matches!(key, "up" | "down" | "pageup" | "pagedown" | "home" | "end")
+        {
+            focus_list(s, tx);
+        }
         note_dialog(s, before, tx);
         reveal(s, tx);
     }
     handled
+}
+
+/// Moving a list's cursor takes the focus off a button (reached with Tab) to that list, so
+/// Space and Return then act on the row and not the button.
+fn focus_list(s: &State, tx: &mut Tx) {
+    let list = match s.view {
+        AppView::Normal => list_key(s.focused),
+        AppView::DriveSelection => DRIVE_ITEMS,
+        AppView::ThemeSelection => THEME_ITEMS,
+        AppView::Debug => DEBUG_ITEMS,
+        AppView::Confirm | AppView::QuitConfirm => return,
+    };
+    if tx.focused().is_some_and(|at| at != list) {
+        tx.focus(list, true);
+    }
 }
 
 /// Closes whatever is open over the window, as Escape does.

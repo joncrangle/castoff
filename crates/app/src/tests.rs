@@ -63,6 +63,13 @@ fn cmd_key(rt: &mut Runtime<State>, k: Key) {
     press(rt, k, Mods::CMD);
 }
 
+/// The key of the element with keyboard focus, or "" when nothing has it.
+fn focus(rt: &mut Runtime<State>) -> String {
+    let mut at = String::new();
+    rt.update(|_, tx| at = tx.focused().unwrap_or_default().to_string());
+    at
+}
+
 /// ⌘⇧A: Deselect All.
 fn deselect_all(rt: &mut Runtime<State>) {
     press(
@@ -1479,4 +1486,108 @@ fn command_q_again_answers_stop_and_quit() {
     wait(&mut rt, 0.6);
     cmd(&mut rt, 'q');
     until(&mut rt, "the quit", |s| s.quit_requested);
+}
+
+/// Tabs until `target` has the focus.
+fn tab_to(rt: &mut Runtime<State>, target: &str) {
+    for _ in 0..20 {
+        if focus(rt) == target {
+            return;
+        }
+        key(rt, Key::Tab);
+    }
+    panic!("Tab never reached {target}");
+}
+
+#[test]
+fn return_and_space_press_the_focused_button_in_the_delete_dialog() {
+    for press_it in [|rt: &mut Runtime<State>| key(rt, Key::Enter), space] {
+        let (mut rt, b) = started();
+        key(&mut rt, Key::Right);
+        space(&mut rt);
+        key(&mut rt, Key::Backspace);
+        assert_eq!(focus(&mut rt), "no", "Cancel is the default");
+        press_it(&mut rt);
+        assert_eq!(rt.state.view, AppView::Normal);
+        assert_eq!(
+            b.files_on("demo-walkman").len(),
+            9,
+            "Cancel deletes nothing"
+        );
+        assert_eq!(focus(&mut rt), "drive-rows", "the list has the focus back");
+
+        key(&mut rt, Key::Backspace);
+        key(&mut rt, Key::Tab);
+        assert_eq!(focus(&mut rt), "yes");
+        press_it(&mut rt);
+        assert_eq!(rt.state.view, AppView::Normal);
+        assert_eq!(b.files_on("demo-walkman").len(), 8, "Delete deletes");
+    }
+}
+
+#[test]
+fn return_presses_the_focused_button_in_the_quit_dialog() {
+    let (mut rt, _) = threaded(200);
+    cmd(&mut rt, 'a');
+    cmd_key(&mut rt, Key::Enter);
+    until(&mut rt, "progress", |s| s.progress.bytes_transferred > 0);
+    cmd(&mut rt, 'q');
+    assert_eq!(focus(&mut rt), "keep-syncing");
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.view, AppView::Normal);
+    assert!(rt.state.syncing() && !rt.state.quit_when_idle);
+    cmd(&mut rt, 'q');
+    tab_to(&mut rt, "stop-and-quit");
+    key(&mut rt, Key::Enter);
+    until(&mut rt, "the quit", |s| s.quit_requested);
+}
+
+#[test]
+fn return_presses_a_toolbar_button_and_arrows_go_back_to_the_list() {
+    let (mut rt, _) = started();
+    tab_to(&mut rt, "theme-button");
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.view, AppView::ThemeSelection);
+    assert_eq!(focus(&mut rt), keys::THEME_ITEMS);
+    key(&mut rt, Key::Escape);
+    assert_eq!(
+        focus(&mut rt),
+        "theme-button",
+        "focus returns to the button"
+    );
+    key(&mut rt, Key::Down);
+    assert_eq!(focus(&mut rt), "mac-rows");
+    space(&mut rt);
+    assert_eq!(rt.state.view, AppView::Normal, "Space is the row's now");
+    assert!(rt.state.mac[1].selected);
+}
+
+#[test]
+fn menus_open_on_their_list_and_tab_reaches_their_buttons() {
+    let (mut rt, _) = started();
+    cmd(&mut rt, 'd');
+    assert_eq!(focus(&mut rt), keys::DRIVE_ITEMS);
+    key(&mut rt, Key::Tab);
+    assert_eq!(focus(&mut rt), "fav");
+    let first = rt.state.drives[0].clone();
+    let was = rt.state.is_favorite(&first);
+    key(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state.is_favorite(&first),
+        !was,
+        "Return presses the star"
+    );
+    assert_eq!(rt.state.view, AppView::DriveSelection, "and picks no drive");
+    key(&mut rt, Key::Down);
+    assert_eq!(focus(&mut rt), keys::DRIVE_ITEMS);
+    let picked = rt.state.drives[rt.state.drive_menu_index].id.clone();
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.view, AppView::Normal);
+    assert_eq!(rt.state.current_drive.as_ref().unwrap().id, picked);
+
+    cmd(&mut rt, 'l');
+    assert_eq!(focus(&mut rt), keys::DEBUG_ITEMS);
+    tab_to(&mut rt, "close-log");
+    key(&mut rt, Key::Enter);
+    assert_eq!(rt.state.view, AppView::Normal);
 }

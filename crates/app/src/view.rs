@@ -255,6 +255,9 @@ fn scroll_bar_style(c: &Colors) -> ScrollBarStyle {
 // The window
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // Return presses the focused button, as Space does; with no button focused it goes on to
+    // `keys::on_key`.
+    cx.press_on_return();
     let c = Colors::of(&s.theme, cx.system_dark());
     let size = cx
         .layout_size("root")
@@ -1870,6 +1873,23 @@ fn menu_header(c: &Colors, title: &str, extra: Option<El>) -> El {
     r
 }
 
+/// The rows of a menu or the log, as one Tab stop that opens with the focus: arrows and Return
+/// act on its highlighted row (`cursor`), whatever buttons share the panel. That highlight is
+/// what shows the focus.
+fn menu_list(rows: El, key: &'static str, name: &str, cursor: String) -> El {
+    rows.key(key.to_string())
+        .role("listbox")
+        .label(name.to_string())
+        .focusable(true)
+        .autofocus()
+        .no_focus_ring()
+        .active_descendant(cursor)
+        // Keys on a button inside a row (a drive's star) are that button's first.
+        .on_key(move |s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx| {
+            tx.focused() == Some(key) && keys::on_key(s, ev, tx)
+        })
+}
+
 /// A row in a menu: highlighted under the keyboard cursor and the pointer.
 fn menu_row(c: &Colors, key: String, on: bool) -> El {
     row()
@@ -1916,8 +1936,6 @@ fn drive_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
             true,
             |s, _| logic::scan_for_drives(s),
         )
-        // Not the menu's first focus: Space and Return choose the highlighted drive.
-        .tab_index(-1)
     };
     let mut p = col()
         .key("drives-panel")
@@ -1950,7 +1968,16 @@ fn drive_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
                 ),
         );
     }
-    let mut rows = col().key("drive-items").w_full().gap(2.0).px(6.0).pb(6.0);
+    let mut rows = menu_list(
+        col(),
+        keys::DRIVE_ITEMS,
+        "Drives",
+        format!("drive-item-{}", s.drive_menu_index),
+    )
+    .w_full()
+    .gap(2.0)
+    .px(6.0)
+    .pb(6.0);
     for (i, d) in s.drives.iter().enumerate() {
         let on = i == s.drive_menu_index;
         let current = s.current_drive.as_ref().is_some_and(|x| x.id == d.id);
@@ -2010,6 +2037,8 @@ fn drive_menu(s: &State, c: &Colors, size: (f32, f32)) -> El {
             .role("checkbox")
             .checked(fav)
             .label("Favourite")
+            .focusable(true)
+            .keyboard_focus_only()
             .help(if fav {
                 "Favourite: chosen automatically when connected"
             } else {
@@ -2062,7 +2091,16 @@ fn section(c: &Colors, key: &str, title: &str) -> El {
 }
 
 fn theme_menu(s: &State, c: &Colors, size: (f32, f32), dark: bool) -> El {
-    let mut rows = col().key("theme-items").w_full().gap(1.0).px(6.0).pb(6.0);
+    let mut rows = menu_list(
+        col(),
+        keys::THEME_ITEMS,
+        "Themes",
+        format!("theme-item-{}", s.theme_menu_index),
+    )
+    .w_full()
+    .gap(1.0)
+    .px(6.0)
+    .pb(6.0);
     let mut last_group = "";
     for (i, (name, pal)) in THEMES.iter().enumerate() {
         let group = match (i, is_light(pal)) {
@@ -2448,7 +2486,15 @@ fn debug_log(s: &State, c: &Colors, size: (f32, f32)) -> El {
             c.text_secondary,
         )));
     }
-    let mut rows = col().key("debug-items").w_full().py(6.0).px(8.0);
+    let mut rows = menu_list(
+        col(),
+        keys::DEBUG_ITEMS,
+        "Log lines",
+        format!("debug-item-{}", s.debug_menu_index),
+    )
+    .w_full()
+    .py(6.0)
+    .px(8.0);
     for (i, m) in s.debug_messages.iter().enumerate() {
         let m: &DebugMessage = m;
         let on = i == s.debug_menu_index;
