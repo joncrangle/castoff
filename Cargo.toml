@@ -7,8 +7,8 @@ edition = "2024"
 license = "GPL-3.0-only"
 
 [workspace.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "0ffb264de9f502aa5b73d7c874423942f23f0928" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "0ffb264de9f502aa5b73d7c874423942f23f0928", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "efcd28185fe2de2b17d85954de04d9a064412aec" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "efcd28185fe2de2b17d85954de04d9a064412aec", default-features = false }
 
 [profile.dev]
 debug = "line-tables-only"
